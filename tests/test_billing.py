@@ -605,6 +605,25 @@ def test_leads_lock_when_the_free_month_ends(org):
     assert "Test Locked Florist" in c.get("/leads").text
 
 
+
+def test_a_beta_marked_cancelled_still_gets_its_30_days(org):
+    """A Beta company whose billing field says "cancelled" (a checkout it never finished paying for) keeps searching
+    during its 30 days and locks when they end, like any Beta."""
+    with Session(engine) as db:
+        o = db.get(Organization, org["org"])
+        o.plan_tier, o.plan = "comp", "cancelled"
+        o.trial_started_at = datetime.now(timezone.utc) - timedelta(days=10)
+        db.commit()
+        a = db.get(Account, org["acct"])
+        assert plans.trial_ends(o) and plans.usage(db, a)["searches_left"] > 0 and not plans.trial_over(o)
+        o.trial_started_at = datetime.now(timezone.utc) - timedelta(days=31)
+        db.commit()
+        assert plans.trial_over(o) and plans.usage(db, a)["searches_left"] == 0
+        o.plan_tier = "pro"  # a real cancelled subscription: paused, no free month
+        db.commit()
+        assert plans.trial_ends(o) is None and plans.usage(db, a)["searches_left"] == 0
+
+
 def test_beta_page_flags_a_second_free_month(org):
     from tests.conftest import login_as
     with Session(engine) as db:
@@ -628,3 +647,7 @@ def test_beta_page_flags_a_second_free_month(org):
     page = owner.get("/beta").text
     assert "Second free month? Test: Billing Co: same ZIP 37922" in page
     assert "Leads locked since" in page
+    with Session(engine) as db:
+        db.get(Organization, org["org"]).plan = "cancelled"
+        db.commit()
+    assert "Billing: cancelled" in owner.get("/beta").text

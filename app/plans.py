@@ -83,9 +83,25 @@ def trial_start(org: Organization) -> datetime | None:
     return org.trial_started_at or org.created_at
 
 
+FREE_MONTH_TIERS = ("beta", "comp")  # never paid: subscribing moves a company to "pro"
+
+
+def on_free_month(org: Organization) -> bool:
+    """A Beta company that isn't paying. Its billing field may not say "trial": the first "Lift lead limit" (Nov 11)
+    set it to "comp" with no end date (Teri Preas), and it could say "cancelled". It gets the same 30 days either way."""
+    return org.plan_tier in FREE_MONTH_TIERS and org.plan != "active"
+
+
+def searches_cancelled(org: Organization | None) -> bool:
+    """A paid subscription that was cancelled: searches pause (a Beta company's 30 days decide that instead)."""
+    return bool(org and org.plan == "cancelled" and not on_free_month(org))
+
+
 def trial_ends(org: Organization) -> datetime | None:
     """When an unpaid company's free time runs out (None once they subscribe, or for the owner)."""
-    if org.plan != "trial" or org.plan_tier in ("owner", "free") or trial_start(org) is None:  # free: its one search is the limit
+    if org.plan_tier in ("owner", "free") or trial_start(org) is None:  # free: its one search is the limit
+        return None
+    if org.plan != "trial" and not on_free_month(org):
         return None
     return trial_start(org).astimezone(timezone.utc) + timedelta(days=TRIAL_DAYS)  # in UTC: daylight saving can't add an hour
 
@@ -131,7 +147,7 @@ def territory_error(plan: dict, zips: list[str], industries: list[str] | None = 
 
 def monthly_limit(db: Session, account: Account) -> float:
     org = _org(db, account)
-    if org and (org.plan == "cancelled" or trial_over(org)):
+    if org and (searches_cancelled(org) or trial_over(org)):
         return 0.0  # no active subscription: searches pause, everything else keeps working
     allowance = plan_for(db, account)["allowance_usd"]
     return MONTHLY_API_BUDGET_USD if allowance is None else allowance
@@ -179,7 +195,7 @@ def usage(db: Session, account: Account) -> dict:
     from app.places import spent_this_month
     plan, org = plan_for(db, account), _org(db, account)
     limit, spent = monthly_limit(db, account), spent_this_month(db, account.id)
-    paused = bool(org and (org.plan == "cancelled" or trial_over(org)))
+    paused = bool(org and (searches_cancelled(org) or trial_over(org)))
     total = None if plan["searches"] is None else (0 if paused else plan["searches"])
     used = searches_this_month(db, account.id, ever=plan.get("lifetime", False))
     left = None if total is None else max(0, total - used)

@@ -1481,7 +1481,7 @@ def repeat_signups(db: Session) -> dict[int, list[str]]:
     ended = [o for o in orgs.values() if plans.trial_over(o)]
     out = {}
     for o in orgs.values():
-        if o.plan != "trial":  # subscribed: nothing to worry about
+        if o.plan == "active":  # subscribed: nothing to worry about
             continue
         for e in ended:
             if e.id == o.id or e.created_at >= o.created_at:

@@ -130,7 +130,9 @@
           <input type="hidden" name="org_id" value="{{ r.org.id }}">
           <button class="text-xs text-red-700 hover:underline">🗑 Delete test company</button></form></td>
       <td class="p-3">{{ r.plan }}{% if r.locked %}<span class="block text-xs font-semibold text-red-700 whitespace-nowrap">🔒 Leads locked since {{ r.ends.astimezone().strftime("%b %-d") }}</span>
-        {%- elif r.ends %}<span class="block text-xs text-slate-500 whitespace-nowrap">Leads lock {{ r.ends.astimezone().strftime("%b %-d") }}</span>{% endif %}</td>
+        {%- elif r.ends %}<span class="block text-xs text-slate-500 whitespace-nowrap">Leads lock {{ r.ends.astimezone().strftime("%b %-d") }}</span>{% endif %}
+        {%- if r.org.plan != "trial" or r.org.stripe_subscription_id or r.org.billing_status %}<span class="block text-xs whitespace-nowrap {{ 'text-amber-700 font-semibold' if r.org.plan == 'cancelled' else 'text-slate-500' }}">Billing: {{ r.org.plan }}
+          {%- if r.org.billing_status %} (Stripe: {{ r.org.billing_status }}){% endif %}{% if r.org.stripe_customer_id %} · has Stripe customer{% endif %}{% if r.org.stripe_subscription_id %} · has subscription{% endif %}</span>{% endif %}</td>
       <td class="p-3 whitespace-nowrap">{{ r.org.created_at.astimezone().strftime("%b %-d") }}</td>
       <td class="p-3 whitespace-nowrap">{{ r.last_login.astimezone().strftime("%b %-d") if r.last_login else "never" }}</td>
       <td class="p-3 whitespace-nowrap">{% if r.active %}{{ r.active }}<span class="block text-xs text-slate-500">{{ r.visits }} visit{{ "s" if r.visits != 1 }}
