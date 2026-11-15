@@ -205,4 +205,10 @@ Full plan and decisions: docs/PLAN.md. How to run: README.md.
   main.pick_search: up to 5 ZIPs x 6 types that still have pairs not searched in 31 days, in listed order, so repeat
   clicks work through a longer list; all recent -> message. "Save without searching" (action=save). My business keeps
   description, local pages, Gmail, Close, import, re-score.
+- Leads lock after the free month (2026-11-15): when trial_over (unpaid, 30 days up; every Beta/comp company incl. Teri),
+  plans.locked_ids = every lead but Sold + imported, using the free search lock (lead page, list, CSV, dashboard, /due,
+  deleted); lock card with counts; has_email/has_close off (no Close sends, drafts, digest, Gmail tags). Countdown banner
+  LOCK_WARN_DAYS (5) before (plans.locks_soon). /beta: "Leads lock this week" list, lock date under Plan, "Second free
+  month?" flag (same Close key or ZIP as an ended company, main.repeat_signups). Terms draft "Free month" section,
+  TERMS_VERSION 2026-11-15. trial_ends is computed in UTC (DST had added an hour).
 - Next: attorney review of /privacy + /terms, Google verification (Gmail), territory lock, Google verification, per-account Close status mapping.

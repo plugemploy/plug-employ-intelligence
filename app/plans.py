@@ -59,6 +59,9 @@ def locked_ids(db: Session, account: Account | None) -> set[int]:
     from sqlalchemy import select
     from app.models import Lead
     org = _org(db, account) if account else None
+    if org is not None and trial_over(org):  # the free month ended without a subscription: every lead locks
+        return set(db.scalars(select(Lead.id).where(
+            Lead.account_id == account.id, Lead.status != "Sold", Lead.source != "import")))  # their own clients stay
     if org is None or org.plan_tier != "free":
         return set()
     ids = db.scalars(select(Lead.id).where(Lead.account_id == account.id)  # "May be closed" never takes a top spot
@@ -84,7 +87,7 @@ def trial_ends(org: Organization) -> datetime | None:
     """When an unpaid company's free time runs out (None once they subscribe, or for the owner)."""
     if org.plan != "trial" or org.plan_tier in ("owner", "free") or trial_start(org) is None:  # free: its one search is the limit
         return None
-    return trial_start(org) + timedelta(days=TRIAL_DAYS)
+    return trial_start(org).astimezone(timezone.utc) + timedelta(days=TRIAL_DAYS)  # in UTC: daylight saving can't add an hour
 
 
 def trial_over(org: Organization | None) -> bool:
@@ -93,13 +96,25 @@ def trial_over(org: Organization | None) -> bool:
 
 
 def has_close(db: Session, account: Account) -> bool:
-    """Whether this account's plan includes the Close CRM connection."""
-    return bool(account) and plan_for(db, account).get("close", False)
+    """Whether this account's plan includes the Close CRM connection (not once the free month has ended:
+    sending leads to Close would hand out the locked ones)."""
+    return bool(account) and plan_for(db, account).get("close", False) and not trial_over(_org(db, account))
 
 
 def has_email(db: Session, account: Account) -> bool:
-    """Whether this account's plan includes the Gmail features."""
-    return bool(account) and plan_for(db, account)["email"]
+    """Whether this account's plan includes the Gmail features (drafts, digest, Emailed tags), which stop with
+    the locked leads once the free month has ended."""
+    return bool(account) and plan_for(db, account)["email"] and not trial_over(_org(db, account))
+
+
+LOCK_WARN_DAYS = 5  # a countdown shows this many days before an unpaid company's leads lock
+
+
+def locks_soon(org: Organization | None) -> datetime | None:
+    """When this company's leads lock, if that's within LOCK_WARN_DAYS (None otherwise, or once locked)."""
+    ends = trial_ends(org) if org else None
+    now = datetime.now(timezone.utc)
+    return ends if ends and now < ends <= now + timedelta(days=LOCK_WARN_DAYS) else None
 
 
 def territory_error(plan: dict, zips: list[str], industries: list[str] | None = None) -> str:

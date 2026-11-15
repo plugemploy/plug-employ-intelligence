@@ -111,6 +111,15 @@
   </header>
   {% if search_job %}{% include "_search_bar.html" %}{% endif %}
   <main id="main" tabindex="-1" class="max-w-6xl mx-auto px-4 py-6 focus:outline-none">
+    {% if locks_at %}
+    {% set days = ((locks_at - now_utc).total_seconds() / 86400)|round(0, "ceil")|int %}
+    <form method="post" action="/billing/checkout" class="on-purple mb-5 rounded-xl bg-[#3b1578] text-white px-4 py-3 flex flex-wrap items-center gap-3" role="status">
+      <input type="hidden" name="tier" value="pro">
+      <p class="text-sm flex-1 min-w-[14rem]">⏳ <b>Your free month ends {{ "today" if days <= 1 and locks_at.astimezone().date() == today else "in " ~ days ~ " day" ~ ("s" if days != 1 else "") }}</b>
+        ({{ locks_at.astimezone().strftime("%b %-d") }}). Your leads lock then. Subscribe to keep them, with your notes and follow-ups.</p>
+      <button class="rounded-lg bg-white text-[#3b1578] px-4 py-1.5 text-sm font-semibold hover:bg-purple-50">Keep my leads for ${{ pro.price }}/month</button>
+    </form>
+    {% endif %}
     {% if subscribe_banner %}
     <div hidden hx-post="/offer/seen" hx-trigger="load" hx-swap="none"></div>
     <form method="post" action="/billing/checkout" id="subscribe-banner" class="on-purple mb-5 rounded-xl bg-[#3b1578] text-white px-4 py-3 flex flex-wrap items-center gap-3">

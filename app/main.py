@@ -66,11 +66,13 @@ def render(request, name, db, account, **ctx):
     show_costs = bool(org and org.plan_tier == "owner")  # dollar amounts are for the app owner only
     survey_due = bool(user and account and org and survey_is_due(db, org, account, request))
     banner, subscribe_at = subscribe_offer(db, org, user, account, request) if org else (False, None)
+    locks_at = plans.locks_soon(org) if user and user.is_admin else None  # countdown before the free month ends
     return templates.TemplateResponse(
         request, name,
         {"account": account, "accounts": accounts, "user": user, "org": org, "statuses": STATUSES,
          "today": date.today(), "search_job": job, "show_costs": show_costs, "survey_due": survey_due,
-         "subscribe_banner": banner, "subscribe_at": subscribe_at, "pro": plans.PLANS["pro"],
+         "subscribe_banner": banner, "subscribe_at": subscribe_at, "pro": plans.PLANS["pro"], "locks_at": locks_at, "now_utc": datetime.now(timezone.utc),
+         "leads_locked": bool(org and plans.trial_over(org)),
          "max_pick": plans.plan_for(db, account).get("max_industries") if account else None,  # industry picker limit
          "would_pay": WOULD_PAY, "would_pay_labels": {**WOULD_PAY_OLD, **WOULD_PAY}, **ctx},
     )
@@ -182,17 +184,18 @@ def get_lead(db: Session, account: Account | None, lead_id: int) -> Lead:
     if account is None or lead is None or lead.account_id != account.id:
         raise HTTPException(404, "Lead not found")
     if lead.id in plans.locked_ids(db, account):
-        raise LeadLocked()
+        raise LeadLocked(plans.trial_over(plans._org(db, account)))
     return lead
 
 
 class LeadLocked(Exception):
-    """A Free search lead past the top plans.FREE_SHOWN: subscribe to open it."""
+    """A Free search lead past the top plans.FREE_SHOWN, or any lead once the free month ended: subscribe to open it."""
 
 
 @app.exception_handler(LeadLocked)
 def lead_locked(request: Request, exc: LeadLocked):
-    msg = "Subscribe to see this lead. The $49 plan unlocks every lead from your search."
+    msg = ("Your free month has ended. Subscribe to see this lead again. Your notes and follow-ups are all saved."
+           if exc.args and exc.args[0] else "Subscribe to see this lead. The $49 plan unlocks every lead from your search.")
     if request.headers.get("HX-Request"):
         return HTMLResponse("", headers={"HX-Redirect": f"/leads?msg={quote(msg)}"})
     return RedirectResponse(f"/leads?msg={quote(msg)}", status_code=303)
@@ -387,6 +390,7 @@ def leads_list(request: Request, text: str = Query("", alias="q"), status: str =
                   f_q=text, f_status=status, f_zip=zip_code, f_industry=industry, sort=sort, unscored=unscored, f_new=new, f_hide=hide_contacted, last_run=last_run,
                   from_search=from_search, f_from=added_from, f_to=added_to, reason_counts=reason_counts, f_reasons=reasons,
                   locked=locked, locked_high=sum(1 for l in locked if (l.score or 0) >= 8),
+                  locked_contacted=sum(1 for l in locked if l.status != "New"),
                   free_shown=plans.FREE_SHOWN, first_reason=first_reason,
                   live=bool(account and (job := search_jobs.latest(db, account.id)) and job.status == "running"),
                   reasons_checking=signals.checking.get(account.id) if account and plans.plan_for(db, account) is plans.PLANS["free"] else None,
@@ -464,6 +468,8 @@ def due_today(request: Request, db: Session = Depends(get_session), account=Depe
                                    FollowUp.due_date <= date.today())
             .options(selectinload(FollowUp.lead)).order_by(FollowUp.due_date)
         ).all()
+        if locked := plans.locked_ids(db, account):
+            items = [f for f in items if f.lead_id not in locked]
     return render(request, "due.html", db, account, items=items)
 
 
@@ -496,6 +502,8 @@ def create_lead(request: Request, business_name: str = Form(...), address: str =
 def deleted_leads(request: Request, db: Session = Depends(get_session), account=Depends(current_account)):
     leads = db.scalars(select(Lead).where(Lead.account_id == account.id, Lead.deleted_at.is_not(None))
                        .order_by(Lead.deleted_at.desc())).all() if account else []
+    if locked := plans.locked_ids(db, account):
+        leads = [l for l in leads if l.id not in locked]
     return render(request, "deleted.html", db, account, leads=leads, message=request.query_params.get("msg", ""))
 
 
@@ -1455,6 +1463,39 @@ def closed_counts():
             func.count().filter(Lead.closed_reported_at.is_not(None)))
 
 
+def repeat_signups(db: Session) -> dict[int, list[str]]:
+    """Unpaid companies that look like a second free month: each shares a Close key or a ZIP code with an earlier
+    company whose free month has ended. {org id: ["Earlier company: same Close key", ...]} for the owner to look at."""
+    from app.gmail import _fernet
+
+    def close_key(a: Account) -> str:
+        try:
+            return _fernet().decrypt(a.close_key_enc.encode()).decode() if a.close_key_enc else ""
+        except Exception:
+            return ""
+    orgs = {o.id: o for o in db.scalars(select(Organization).where(Organization.plan_tier != "owner"))}
+    keys, zips = {}, {}
+    for a in db.scalars(select(Account).where(Account.org_id.in_(list(orgs) or [0]))):
+        keys.setdefault(a.org_id, set()).add(close_key(a))
+        zips.setdefault(a.org_id, set()).update(a.zip_list)
+    ended = [o for o in orgs.values() if plans.trial_over(o)]
+    out = {}
+    for o in orgs.values():
+        if o.plan != "trial":  # subscribed: nothing to worry about
+            continue
+        for e in ended:
+            if e.id == o.id or e.created_at >= o.created_at:
+                continue
+            why = []
+            if (keys.get(o.id, set()) & keys.get(e.id, set())) - {""}:
+                why.append("same Close key")
+            if shared := sorted(zips.get(o.id, set()) & zips.get(e.id, set())):
+                why.append(f"same ZIP{'s' if len(shared) > 1 else ''} {', '.join(shared[:3])}{'…' if len(shared) > 3 else ''}")
+            if why:
+                out.setdefault(o.id, []).append(f"{e.name}: {' and '.join(why)}")
+    return out
+
+
 def beta_rows(db: Session) -> list[dict]:
     """One row per customer company (not the owner's), with its results added up."""
     orgs = db.scalars(select(Organization).where(Organization.plan_tier != "owner").order_by(Organization.created_at)).all()
@@ -1472,6 +1513,7 @@ def beta_rows(db: Session) -> list[dict]:
     surveys = {}
     for s in db.scalars(select(BetaSurvey).order_by(BetaSurvey.created_at)):  # latest answer per account wins
         surveys[s.account_id] = s
+    repeats = repeat_signups(db)
     rows = []
     for o in orgs:
         mine = [a for a in accounts if a.org_id == o.id]
@@ -1486,6 +1528,7 @@ def beta_rows(db: Session) -> list[dict]:
                          setup_done=all(a.setup_done_at for a in mine) if mine else False,
                          last_login=max(logins) if logins else None,
                          feedback=sum(notes.get(a.id, 0) for a in mine),
+                         ends=plans.trial_ends(o), locked=plans.trial_over(o), repeat=repeats.get(o.id, []),
                          **{key: sum(found.get(a.id, [0] * 6)[i] for a in mine) for i, key in enumerate(
                              ("leads_found", "leads_high", "leads_week", "maybe_closed", "still_open", "reported_closed"))},
                          survey=next((surveys[a.id] for a in mine if a.id in surveys), None),
@@ -1632,6 +1675,11 @@ def beta_results(request: Request, db: Session = Depends(get_session), user: Use
                   avg_hours=round(sum(hours) / len(hours), 1) if hours else None,
                   quotes=[(r["org"].name, r["survey"]) for r in rows if r["survey"] and r["survey"].quote])
     free = free_search_rows(db)
+    repeats = repeat_signups(db)
+    for r in free:
+        r["repeat"] = repeats.get(r["org"].id, [])
+    now = datetime.now(timezone.utc)
+    locking = sorted((r for r in rows if r["ends"] and now <= r["ends"] <= now + timedelta(days=7)), key=lambda r: r["ends"])
     funnel = [("Signed up", len(free)), ("Ran their search", sum(1 for r in free if r["leads_at"])),
               ("Saw the $49 offer", sum(1 for r in free if r["org"].offer_seen_at)),
               ("Clicked Subscribe", sum(1 for r in free if r["org"].checkout_started_at)),
@@ -1640,7 +1688,7 @@ def beta_results(request: Request, db: Session = Depends(get_session), user: Use
     owner_accounts = select(Account.id).join(Organization, Account.org_id == Organization.id).where(Organization.plan_tier == "owner")
     flagged, still_open, reported = db.execute(select(*closed_counts()).where(Lead.account_id.not_in(owner_accounts))).one()
     return render(request, "beta.html", db, None, rows=rows, totals=results.total(rows) if rows else None, survey=survey,
-                  message=message, free=free, funnel=funnel,
+                  message=message, free=free, funnel=funnel, locking=locking,
                   maybe_closed=dict(flagged=flagged, still_open=still_open, reported=reported),
                   fsq_notice=foursquare.token_status())
 

@@ -26,6 +26,7 @@
         <th class="p-3">Time in app</th><th class="p-3">Saw offer</th><th class="p-3">Clicked Subscribe</th><th class="p-3">Subscribed</th><th class="p-3">Wants a VA</th></tr></thead>
       <tbody>{% for r in free %}<tr class="border-t align-top">
         <td class="p-3"><b>{{ r.org.name }}</b><span class="block text-xs text-slate-500">{{ r.emails }}</span>
+          {% for why in r.repeat %}<span class="block text-xs font-semibold text-red-700">⚠️ Second free month? {{ why }}</span>{% endfor %}
           {% if r.org.plan_tier == "free" %}<form method="post" action="/beta/give-beta" class="mt-1"
             onsubmit='return confirm({{ ("Give " ~ r.org.name ~ " the free 30-day Beta, starting now? Their leads stay and all unlock.")|tojson }})'>
             <input type="hidden" name="org_id" value="{{ r.org.id }}">
@@ -58,6 +59,14 @@
 </section>
 {% endif %}
 <h2 class="text-lg font-semibold mb-3">Beta testers</h2>
+{% if locking %}
+<div class="mb-4 rounded-xl bg-amber-50 border border-amber-300 p-4 text-sm text-amber-900">
+  <h3 class="font-semibold mb-1">⏳ Leads lock this week</h3>
+  <p class="mb-2">Their free month ends soon and they haven't subscribed. A personal text or email now helps.</p>
+  <ul class="grid gap-1">{% for r in locking %}<li><b>{{ r.org.name }}</b> ({{ r.emails }}): locks {{ r.ends.astimezone().strftime("%a %b %-d") }},
+    {{ "{:,}".format(r.leads_found) }} leads found{% if r.contacted %}, {{ r.contacted }} contacted{% endif %}</li>{% endfor %}</ul>
+</div>
+{% endif %}
 {% if totals %}
 <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-3">
   {% for label, val in [("Leads contacted", totals.contacted), ("Appointments set", totals.appts_set),
@@ -92,6 +101,7 @@
       <th class="p-3">MRR</th><th class="p-3">Contract value</th><th class="p-3">Ad Mgmt Fees</th><th class="p-3">Only via app</th><th class="p-3">Survey</th><th class="p-3">Feedback</th></tr></thead>
     <tbody>{% for r in rows %}<tr class="border-t align-top">
       <td class="p-3"><b>{{ r.org.name }}</b><span class="block text-xs text-slate-500">{{ r.emails }}</span>
+        {% for why in r.repeat %}<span class="block text-xs font-semibold text-red-700">⚠️ Second free month? {{ why }}</span>{% endfor %}
         <span class="block text-xs {{ 'text-slate-500' if r.agreed else 'text-amber-700' }}">{{ "agreed to terms " ~ r.agreed.astimezone().strftime("%b %-d") if r.agreed else "hasn't agreed to terms yet" }}</span>
         {% if not r.setup_done %}<span class="text-xs text-amber-700">setup not finished</span>{% endif %}
         {% for a in r.accounts %}<a href="/clients/import?account_id={{ a.id }}" class="block text-xs text-blue-700 hover:underline">
@@ -119,7 +129,8 @@
           onsubmit='return confirm({{ ("Delete " ~ r.org.name ~ " and everything in it (people, leads, searches)? This can’t be undone.")|tojson }})'>
           <input type="hidden" name="org_id" value="{{ r.org.id }}">
           <button class="text-xs text-red-700 hover:underline">🗑 Delete test company</button></form></td>
-      <td class="p-3">{{ r.plan }}</td>
+      <td class="p-3">{{ r.plan }}{% if r.locked %}<span class="block text-xs font-semibold text-red-700 whitespace-nowrap">🔒 Leads locked since {{ r.ends.astimezone().strftime("%b %-d") }}</span>
+        {%- elif r.ends %}<span class="block text-xs text-slate-500 whitespace-nowrap">Leads lock {{ r.ends.astimezone().strftime("%b %-d") }}</span>{% endif %}</td>
       <td class="p-3 whitespace-nowrap">{{ r.org.created_at.astimezone().strftime("%b %-d") }}</td>
       <td class="p-3 whitespace-nowrap">{{ r.last_login.astimezone().strftime("%b %-d") if r.last_login else "never" }}</td>
       <td class="p-3 whitespace-nowrap">{% if r.active %}{{ r.active }}<span class="block text-xs text-slate-500">{{ r.visits }} visit{{ "s" if r.visits != 1 }}

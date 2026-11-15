@@ -19,7 +19,7 @@
 <form method="post" action="/billing/checkout" class="mb-4 rounded-xl bg-purple-50 border border-purple-200 p-4 text-sm flex flex-wrap items-center gap-3">
   <input type="hidden" name="tier" value="pro">
   <span class="flex-1 min-w-[16rem] text-purple-900">✅ <b>You've found your {{ "{:,}".format(allow.leads_cap) }} free leads.</b>
-    Subscribe to keep finding new ones every night. Your leads, notes and follow-ups all stay here.</span>
+    Subscribe to keep finding new ones every night. When your free month ends, your leads lock until you subscribe.</span>
   <button class="rounded-lg bg-[#3b1578] text-white px-4 py-1.5 font-semibold whitespace-nowrap">Subscribe for ${{ pro.price }}/month</button>
 </form>
 {% elif allow and allow.plan.allowance_usd %}
@@ -31,7 +31,7 @@
     {% if allow.leads_cap %}<span class="block text-slate-600">{{ "{:,}".format(allow.leads_cap - allow.leads_left) }} of {{ "{:,}".format(allow.leads_cap) }} free leads found</span>{% endif %}</span>
   <div class="h-2 w-40 rounded bg-slate-100 overflow-hidden">
     <div class="h-2 {{ 'bg-red-500' if pct >= 100 else 'bg-amber-500' if pct >= 80 else 'bg-green-600' }}" style="width: {{ [pct, 100]|min }}%"></div></div>
-  {% if allow.trial_over %}<span class="text-red-700">Your free trial has ended. <a href="/billing" class="underline">Choose a plan</a> to keep searching. Your leads stay here.</span>
+  {% if allow.trial_over %}<span class="text-red-700">Your free month has ended, so your leads are locked. <a href="/billing" class="underline">Subscribe</a> to unlock them and keep searching.</span>
   {% elif pct >= 100 %}<span class="text-red-700">New searches are paused until the 1st. Your leads, scoring and drafts keep working.</span>
   {% elif pct >= 80 %}<span class="text-amber-800">Running low. The nightly search is pacing itself to last the month.</span>{% endif %}
 </div>

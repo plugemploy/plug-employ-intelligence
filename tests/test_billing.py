@@ -560,3 +560,71 @@ def test_only_the_signup_link_gives_the_beta(monkeypatch):
             assert db.get(Organization, u.org_id).plan_tier == tier
             db.delete(db.get(Organization, u.org_id))
             db.commit()
+
+
+def test_leads_lock_when_the_free_month_ends(org):
+    from app import close_crm
+    from app.models import FollowUp
+    with Session(engine) as db:
+        o = db.get(Organization, org["org"])
+        o.plan_tier = "beta"
+        o.trial_started_at = datetime.now(timezone.utc) - timedelta(days=27)
+        a = db.get(Account, org["acct"])
+        a.setup_done_at = datetime.now(timezone.utc)
+        new = Lead(account_id=a.id, business_name="Test Locked Florist", score=9, industry="Florist", zip_code="37934",
+                   phone="8655550101", status="Contacted")
+        sold = Lead(account_id=a.id, business_name="Test Sold Client", status="Sold", zip_code="37934")
+        imported = Lead(account_id=a.id, business_name="Test Imported Client", source="import", zip_code="37934")
+        db.add_all([new, sold, imported])
+        db.flush()
+        db.add(FollowUp(account_id=a.id, lead_id=new.id, due_date=date.today()))
+        db.commit()
+        ids = dict(new=new.id, sold=sold.id)
+        assert plans.locks_soon(o) and not plans.locked_ids(db, a) and plans.has_email(db, a)
+    c = client(org["user"])
+    assert "Your free month ends in 3 days" in c.get("/leads").text  # countdown before it locks
+    with Session(engine) as db:  # day 31: the free month is over
+        db.get(Organization, org["org"]).trial_started_at = datetime.now(timezone.utc) - timedelta(days=31)
+        db.commit()
+        a = db.get(Account, org["acct"])
+        assert plans.locked_ids(db, a) == {ids["new"]}  # their own clients stay
+        assert not plans.has_email(db, a) and not plans.has_close(db, a) and not close_crm.enabled_for(db, a)
+    page = c.get("/leads").text
+    assert "Your free month has ended" in page and "1</b> you've already started working" in page
+    assert "Test Locked Florist" not in page and "8655550101" not in page and "Test Sold Client" in page
+    assert "Test Locked Florist" not in c.get("/leads?export=csv").text
+    assert "Test Locked Florist" not in c.get("/due").text
+    r = c.get(f"/leads/{ids['new']}", follow_redirects=False)
+    assert r.status_code == 303 and "free%20month%20has%20ended" in r.headers["location"]
+    assert c.get(f"/leads/{ids['sold']}").status_code == 200
+    with Session(engine) as db:  # subscribing brings everything back
+        o = db.get(Organization, org["org"])
+        o.plan, o.plan_tier = "active", "pro"
+        db.commit()
+        assert not plans.locked_ids(db, db.get(Account, org["acct"]))
+    assert "Test Locked Florist" in c.get("/leads").text
+
+
+def test_beta_page_flags_a_second_free_month(org):
+    from tests.conftest import login_as
+    with Session(engine) as db:
+        old = db.get(Organization, org["org"])
+        old.plan_tier, old.created_at = "beta", datetime.now(timezone.utc) - timedelta(days=40)
+        db.get(Account, org["acct"]).target_zips = "37934,37922"
+        again = Organization(name="Test: Billing Co Again", plan="trial", plan_tier="beta")
+        db.add(again)
+        db.flush()
+        acct = auth.new_account(db, again.id, "Test: Again Pub")
+        acct.target_zips = "37922,37919"
+        db.add(User(org_id=again.id, account_id=acct.id, email="again@billing.test", role="owner"))
+        owner_org = Organization(name="Test: Owner Flags", plan="active", plan_tier="owner")
+        db.add(owner_org)
+        db.flush()
+        owner_acct = auth.new_account(db, owner_org.id, "Test: Owner Flags Pub")
+        db.commit()
+        owner_acct_id = owner_acct.id
+    owner = TestClient(app)
+    login_as(owner, owner_acct_id)
+    page = owner.get("/beta").text
+    assert "Second free month? Test: Billing Co: same ZIP 37922" in page
+    assert "Leads locked since" in page

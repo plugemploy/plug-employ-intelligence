@@ -70,6 +70,31 @@
 </div>
 {% endif %}
 {% include "_allowance.html" %}
+{% if leads_locked and locked %}
+{# The free month ended without a subscription: every lead (but their own clients) is locked until they subscribe. #}
+<div class="mb-4 rounded-xl border border-purple-200 overflow-hidden bg-white">
+  <form method="post" action="/billing/checkout" class="p-4 bg-purple-50 border-b grid gap-3 sm:flex sm:items-center sm:justify-between">
+    <input type="hidden" name="tier" value="pro">
+    <div class="text-sm text-slate-800">
+      <p class="text-base"><b>🔒 Your free month has ended. Your {{ "{:,}".format(locked|length) }} lead{{ "s are" if locked|length != 1 else " is" }} locked.</b></p>
+      <p class="mt-1">{%- if locked_high %}<b>{{ locked_high }}</b> scored 8 or higher{% endif %}
+        {%- if locked_contacted %}{% if locked_high %} · {% endif %}<b>{{ locked_contacted }}</b> you've already started working{% endif %}
+        {%- if locked_reasons %}{% if locked_high or locked_contacted %} · {% endif %}🔔 <b>{{ locked_reasons }}</b> with a reason to reach out right now{% endif %}{% if locked_high or locked_contacted or locked_reasons %}.{% endif %}
+        Subscribe and they all come back, with your notes, statuses and follow-ups just as you left them.</p>
+    </div>
+    <button class="rounded-lg bg-[#3b1578] text-white px-4 py-2 text-sm font-semibold whitespace-nowrap">Unlock my leads for ${{ pro.price }}/month</button>
+  </form>
+  <ul class="divide-y text-sm">
+    {% for l in locked[:10] %}<li class="grid grid-cols-[1fr_auto] sm:grid-cols-[2fr_1fr_1fr_auto] gap-2 px-4 py-2.5 text-slate-500">
+      <span class="font-semibold text-slate-400 blur-[3px] select-none" aria-hidden="true">Business name hidden</span>
+      <span class="hidden sm:block">{{ l.industry }}</span>
+      <span class="hidden sm:block">{{ l.nearby.split(",")[0] if l.nearby else l.zip_code }}</span>
+      <span class="whitespace-nowrap">{% if l.id in reason_counts %}🔔 {% endif %}{% if l.score %}<b class="text-slate-700">Score {{ l.score }}</b>{% endif %} 🔒</span>
+    </li>{% endfor %}
+    {% if locked|length > 10 %}<li class="px-4 py-2.5 text-slate-500">and {{ "{:,}".format(locked|length - 10) }} more…</li>{% endif %}
+  </ul>
+</div>
+{% endif %}
 {% if last_run and last_run.finished_at %}
 <div class="mb-4 rounded bg-green-50 border border-green-200 p-3 text-sm text-green-900 flex flex-wrap gap-2 justify-between">
   <span>🌙 Last nightly search ({{ last_run.started_at.astimezone().strftime("%b %-d, %-I:%M %p") }}):
