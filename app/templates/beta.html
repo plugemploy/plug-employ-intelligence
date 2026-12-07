@@ -110,6 +110,13 @@
           onsubmit='return confirm({{ ("Remove the Close key for " ~ a.name ~ "?")|tojson }})'>
           <input type="hidden" name="account_id" value="{{ a.id }}"><span class="text-emerald-700">📞 Close connected</span>
           <button class="text-slate-600 hover:underline ml-1">Remove</button></form>
+        {% if a.id in close_sending %}<span class="block text-xs text-emerald-800" role="status">Sending to Close: {{ close_sending[a.id][0] }} of {{ close_sending[a.id][1] }} (refresh to update)</span>
+        {% else %}{% if close_last.get(a.id) %}<span class="block text-xs text-slate-600">Last send: {{ close_last[a.id] }}</span>{% endif %}
+        {% if close_unsent.get(a.id) %}<form method="post" action="/beta/close-send" class="text-xs mt-1"
+          onsubmit='return confirm({{ ("Send " ~ close_unsent[a.id] ~ " of " ~ a.name ~ "'s leads to their Close?")|tojson }})'>
+          <input type="hidden" name="account_id" value="{{ a.id }}">
+          <button class="rounded bg-emerald-700 text-white px-2 py-1">📞 Send all {{ close_unsent[a.id] }} to Close{% if r.accounts|length > 1 %} ({{ a.name }}){% endif %}</button></form>
+        {% else %}<span class="block text-xs text-slate-500">All leads with a phone are in Close</span>{% endif %}{% endif %}
         {% else %}<details class="text-xs mt-1"><summary class="cursor-pointer text-blue-700">📞 Add Close key{% if r.accounts|length > 1 %} ({{ a.name }}){% endif %}</summary>
           <form method="post" action="/beta/close-key" class="mt-1 flex gap-1">
             <input type="hidden" name="account_id" value="{{ a.id }}">

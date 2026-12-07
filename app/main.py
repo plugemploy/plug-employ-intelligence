@@ -1607,6 +1607,29 @@ def beta_close_key(account_id: int = Form(...), api_key: str = Form(""), db: Ses
     return RedirectResponse(f"/beta?msg={quote(msg)}", status_code=303)
 
 
+@app.post("/beta/close-send")
+def beta_close_send(account_id: int = Form(...), db: Session = Depends(get_session), user: User = Depends(current_user)):
+    """The owner sends every sendable lead of a tester's account to that tester's own Close, in the background."""
+    require_owner(db, user)
+    target = db.get(Account, account_id)
+    if target is None:
+        raise HTTPException(404)
+    if not close_crm.key_for(db, target):
+        msg = f"{target.name} has no Close key. Add one first."
+    elif not plans.has_close(db, target):
+        msg = f"{target.name}'s plan doesn't include Close right now, so nothing was sent."
+    elif target.id in close_crm.sending:
+        msg = f"A send to Close is already running for {target.name}."
+    else:
+        ids = list(db.scalars(close_crm.unsent_query(target.id).with_only_columns(Lead.id)))
+        if not ids:
+            msg = f"Every lead with a phone number for {target.name} is already in Close."
+        else:
+            close_crm.send_in_background(target.id, ids)
+            msg = f"Sending {len(ids)} of {target.name}'s leads to their Close. Refresh this page to see how far it got."
+    return RedirectResponse(f"/beta?msg={quote(msg)}", status_code=303)
+
+
 @app.post("/beta/close-remove")
 def beta_close_remove(account_id: int = Form(...), db: Session = Depends(get_session), user: User = Depends(current_user)):
     require_owner(db, user)
@@ -1690,7 +1713,17 @@ def beta_results(request: Request, db: Session = Depends(get_session), user: Use
     return render(request, "beta.html", db, None, rows=rows, totals=results.total(rows) if rows else None, survey=survey,
                   message=message, free=free, funnel=funnel, locking=locking,
                   maybe_closed=dict(flagged=flagged, still_open=still_open, reported=reported),
-                  fsq_notice=foursquare.token_status())
+                  fsq_notice=foursquare.token_status(), close_sending=close_crm.sending,
+                  close_last={k: close_result(v) for k, v in close_crm.finished.items()},
+                  close_unsent=close_unsent_counts(db, [a.id for r in rows for a in r["accounts"] if a.close_key_enc]))
+
+
+def close_unsent_counts(db: Session, account_ids: list[int]) -> dict[int, int]:
+    """How many leads each account could still send to Close."""
+    if not account_ids:
+        return {}
+    return {aid: db.scalar(select(func.count()).select_from(close_crm.unsent_query(aid).order_by(None).subquery()))
+            for aid in account_ids}
 
 
 @app.get("/beta.csv")

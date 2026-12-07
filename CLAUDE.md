@@ -211,4 +211,7 @@ Full plan and decisions: docs/PLAN.md. How to run: README.md.
   LOCK_WARN_DAYS (5) before (plans.locks_soon). /beta: "Leads lock this week" list, lock date under Plan, "Second free
   month?" flag (same Close key or ZIP as an ended company, main.repeat_signups). Terms draft "Free month" section,
   TERMS_VERSION 2026-11-15. trial_ends is computed in UTC (DST had added an hour).
+- Send to Close from /beta (2026-12-07): owner button "📞 Send all N to Close" under a Close-connected account
+  (POST /beta/close-send) sends its sendable leads to that account's OWN Close key in the background (needs a plan
+  with Close); /beta shows progress and the last result. A 401 from Close usually means their Close trial/plan ended.
 - Next: attorney review of /privacy + /terms, Google verification (Gmail), territory lock, Google verification, per-account Close status mapping.

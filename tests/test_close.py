@@ -235,3 +235,49 @@ def test_owner_pastes_a_testers_close_key_on_beta_results(ids, monkeypatch):
         assert db.get(Account, ids).close_key_enc == ""
         db.execute(delete(Organization).where(Organization.name.like("Test: Owner Close%")))
         db.commit()
+
+
+def test_owner_sends_a_testers_leads_to_their_close_from_beta_results(ids, monkeypatch):
+    from app import auth
+    from app.models import Organization
+    from tests.conftest import on_plan
+    fake = FakeClose(existing=[])
+    used_keys = []
+    monkeypatch.setattr(close_crm, "client_for", lambda db, a: used_keys.append(close_crm.key_for(db, a)) or fake)
+    later = []
+    monkeypatch.setattr(close_crm, "spawn", lambda fn: later.append(fn))
+    with Session(engine) as db:
+        tester = db.get(Account, ids)
+        if tester.org_id is None:
+            org = Organization(name="Test: Close send tester org", plan="trial", plan_tier="beta")
+            db.add(org)
+            db.flush()
+            tester.org_id = org.id
+        owner_org = Organization(name="Test: Owner Close Send", plan="active", plan_tier="owner")
+        db.add(owner_org)
+        db.flush()
+        owner_acct = auth.new_account(db, owner_org.id, "Test: Owner Close Send Pub").id
+        db.commit()
+    on_plan(ids, "beta")
+    tester_client = TestClient(app)
+    login_as(tester_client, ids)
+    assert tester_client.post("/beta/close-send", data={"account_id": ids}).status_code == 404  # owner only
+    owner = TestClient(app)
+    login_as(owner, owner_acct)
+    assert "has no Close key" in owner.post("/beta/close-send", data={"account_id": ids}).text
+    monkeypatch.setattr(close_crm, "CloseClient", lambda key: FakeMe(org="Tester Media"))
+    owner.post("/beta/close-key", data={"account_id": ids, "api_key": "api_tester_send"})
+    assert "Send all 2 to Close" in owner.get("/beta").text
+    r = owner.post("/beta/close-send", data={"account_id": ids})
+    assert "Sending 2 of" in r.text and "Sending to Close: 0 of 2" in r.text
+    assert "already running" in owner.post("/beta/close-send", data={"account_id": ids}).text
+    later[0]()
+    assert used_keys == ["api_tester_send"] and [b["name"] for b in fake.created] == ["Top Spa", "Known Dental"]
+    page = owner.get("/beta").text
+    assert "Last send: Sent 2 leads to Close" in page and "All leads with a phone are in Close" in page
+    assert "already in Close" in owner.post("/beta/close-send", data={"account_id": ids}).text
+    with Session(engine) as db:
+        close_crm.disconnect(db, db.get(Account, ids))
+        db.execute(delete(Organization).where(Organization.name.like("Test: Owner Close%")))
+        db.commit()
+    close_crm.finished.pop(ids, None)
