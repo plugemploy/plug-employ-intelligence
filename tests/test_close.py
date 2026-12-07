@@ -267,14 +267,15 @@ def test_owner_sends_a_testers_leads_to_their_close_from_beta_results(ids, monke
     assert "has no Close key" in owner.post("/beta/close-send", data={"account_id": ids}).text
     monkeypatch.setattr(close_crm, "CloseClient", lambda key: FakeMe(org="Tester Media"))
     owner.post("/beta/close-key", data={"account_id": ids, "api_key": "api_tester_send"})
-    assert "Send all 2 to Close" in owner.get("/beta").text
+    page = owner.get("/beta").text
+    assert "Send all 2 to Close" in page and "2 ready for Close, 0 already in Close" in page
     r = owner.post("/beta/close-send", data={"account_id": ids})
     assert "Sending 2 of" in r.text and "Sending to Close: 0 of 2" in r.text
     assert "already running" in owner.post("/beta/close-send", data={"account_id": ids}).text
     later[0]()
     assert used_keys == ["api_tester_send"] and [b["name"] for b in fake.created] == ["Top Spa", "Known Dental"]
     page = owner.get("/beta").text
-    assert "Last send: Sent 2 leads to Close" in page and "All leads with a phone are in Close" in page
+    assert "Last send: Sent 2 leads to Close" in page and "Nothing left to send" in page
     assert "already in Close" in owner.post("/beta/close-send", data={"account_id": ids}).text
     with Session(engine) as db:
         close_crm.disconnect(db, db.get(Account, ids))

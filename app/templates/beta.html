@@ -106,17 +106,20 @@
         {% if not r.setup_done %}<span class="text-xs text-amber-700">setup not finished</span>{% endif %}
         {% for a in r.accounts %}<a href="/clients/import?account_id={{ a.id }}" class="block text-xs text-blue-700 hover:underline">
           ⬆ Import clients{% if r.accounts|length > 1 %} ({{ a.name }}){% endif %}</a>
-        {% if a.close_key_enc %}<form method="post" action="/beta/close-remove" class="text-xs mt-1"
+        {% set cc = close_counts.get(a.id, {}) %}
+        <span class="block text-xs mt-1 text-slate-700">{% if r.accounts|length > 1 %}<b>{{ a.name }}</b>: {% endif %}{{ "{:,}".format(cc.leads or 0) }} leads{% if a.close_key_enc %}, {{ "{:,}".format(cc.ready or 0) }} ready for Close, {{ "{:,}".format(cc.in_close or 0) }} already in Close{% endif %}</span>
+        {% if a.close_key_enc %}<form method="post" action="/beta/close-remove" class="text-xs"
           onsubmit='return confirm({{ ("Remove the Close key for " ~ a.name ~ "?")|tojson }})'>
           <input type="hidden" name="account_id" value="{{ a.id }}"><span class="text-emerald-700">📞 Close connected</span>
           <button class="text-slate-600 hover:underline ml-1">Remove</button></form>
         {% if a.id in close_sending %}<span class="block text-xs text-emerald-800" role="status">Sending to Close: {{ close_sending[a.id][0] }} of {{ close_sending[a.id][1] }} (refresh to update)</span>
         {% else %}{% if close_last.get(a.id) %}<span class="block text-xs text-slate-600">Last send: {{ close_last[a.id] }}</span>{% endif %}
-        {% if close_unsent.get(a.id) %}<form method="post" action="/beta/close-send" class="text-xs mt-1"
-          onsubmit='return confirm({{ ("Send " ~ close_unsent[a.id] ~ " of " ~ a.name ~ "'s leads to their Close?")|tojson }})'>
+        {% if cc.ready %}<form method="post" action="/beta/close-send" class="text-xs mt-1"
+          onsubmit='return confirm({{ ("Send " ~ cc.ready ~ " of " ~ a.name ~ "'s leads to their Close?")|tojson }})'>
           <input type="hidden" name="account_id" value="{{ a.id }}">
-          <button class="rounded bg-emerald-700 text-white px-2 py-1">📞 Send all {{ close_unsent[a.id] }} to Close{% if r.accounts|length > 1 %} ({{ a.name }}){% endif %}</button></form>
-        {% else %}<span class="block text-xs text-slate-500">All leads with a phone are in Close</span>{% endif %}{% endif %}
+          <button class="rounded bg-emerald-700 text-white px-2 py-1">📞 Send all {{ cc.ready }} to Close{% if r.accounts|length > 1 %} ({{ a.name }}){% endif %}</button></form>
+        {% elif not cc.leads %}<span class="block text-xs text-amber-700">No leads in this account to send</span>
+        {% else %}<span class="block text-xs text-slate-500">Nothing left to send (the rest have no phone, are won/lost or may be closed)</span>{% endif %}{% endif %}
         {% else %}<details class="text-xs mt-1"><summary class="cursor-pointer text-blue-700">📞 Add Close key{% if r.accounts|length > 1 %} ({{ a.name }}){% endif %}</summary>
           <form method="post" action="/beta/close-key" class="mt-1 flex gap-1">
             <input type="hidden" name="account_id" value="{{ a.id }}">

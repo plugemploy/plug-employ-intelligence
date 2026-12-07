@@ -1715,15 +1715,23 @@ def beta_results(request: Request, db: Session = Depends(get_session), user: Use
                   maybe_closed=dict(flagged=flagged, still_open=still_open, reported=reported),
                   fsq_notice=foursquare.token_status(), close_sending=close_crm.sending,
                   close_last={k: close_result(v) for k, v in close_crm.finished.items()},
-                  close_unsent=close_unsent_counts(db, [a.id for r in rows for a in r["accounts"] if a.close_key_enc]))
+                  close_counts=close_counts(db, [a.id for r in rows for a in r["accounts"]]))
 
 
-def close_unsent_counts(db: Session, account_ids: list[int]) -> dict[int, int]:
-    """How many leads each account could still send to Close."""
+def close_counts(db: Session, account_ids: list[int]) -> dict[int, dict]:
+    """Per account: its leads, how many could go to Close now, and how many are already there."""
     if not account_ids:
         return {}
-    return {aid: db.scalar(select(func.count()).select_from(close_crm.unsent_query(aid).order_by(None).subquery()))
-            for aid in account_ids}
+    live = Lead.deleted_at.is_(None)
+    totals = {aid: dict(leads=n, in_close=c) for aid, n, c in db.execute(
+        select(Lead.account_id, func.count(), func.count().filter(Lead.close_lead_id != ""))
+        .where(Lead.account_id.in_(account_ids), live).group_by(Lead.account_id))}
+    out = {}
+    for aid in account_ids:
+        t = totals.get(aid, dict(leads=0, in_close=0))
+        t["ready"] = db.scalar(select(func.count()).select_from(close_crm.unsent_query(aid).order_by(None).subquery()))
+        out[aid] = t
+    return out
 
 
 @app.get("/beta.csv")
