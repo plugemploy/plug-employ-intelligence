@@ -38,5 +38,5 @@ def test_a_lead_without_a_phone_gets_the_websites():
 def test_both_numbers_go_to_close():
     l = SimpleNamespace(business_name="Two Numbers Plumbing", score=None, score_reason="", website="", address="",
                         zip_code="75032", phone="+19725550100", other_phone="+19725550199", contact_name="",
-                        contact_title="", email="")
+                        contact_title="", email="", industry="")
     assert [p["phone"] for p in close_crm.lead_body(l, "s")["contacts"][0]["phones"]] == ["+19725550100", "+19725550199"]

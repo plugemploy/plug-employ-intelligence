@@ -282,3 +282,11 @@ def test_owner_sends_a_testers_leads_to_their_close_from_beta_results(ids, monke
         db.execute(delete(Organization).where(Organization.name.like("Test: Owner Close%")))
         db.commit()
     close_crm.finished.pop(ids, None)
+
+
+def test_close_lead_says_its_industry():
+    lead = Lead(business_name="Sunny Realty", industry="Realtor", score=7, score_reason="Local office.", phone="555")
+    body = close_crm.lead_body(lead, "stat_1")
+    assert body["description"] == "Industry: Realtor · Plug Employ score 7/10: Local office."
+    assert "Industry: Realtor" in close_crm.note_text(lead)
+    assert close_crm.lead_body(Lead(business_name="X", industry="Florist"), "s")["description"] == "Industry: Florist"

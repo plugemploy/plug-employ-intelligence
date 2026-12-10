@@ -140,8 +140,10 @@ def _norm(name: str) -> str:
 
 
 def lead_body(lead: Lead, status_id: str) -> dict:
-    body = {"name": lead.business_name, "status_id": status_id,
-            "description": f"Plug Employ score {lead.score}/10: {lead.score_reason}" if lead.score else ""}
+    # The industry leads the description, so the VA sees what kind of business it is in the Close list
+    parts = [f"Industry: {lead.industry}" if lead.industry else "",
+             f"Plug Employ score {lead.score}/10: {lead.score_reason}" if lead.score else ""]
+    body = {"name": lead.business_name, "status_id": status_id, "description": " · ".join(p for p in parts if p)}
     if lead.website:
         body["url"] = lead.website
     if lead.address or lead.zip_code:
@@ -163,13 +165,15 @@ def lead_body(lead: Lead, status_id: str) -> dict:
 
 def note_text(lead: Lead) -> str:
     lines = [f"From Plug Employ Intelligence. Score {lead.score}/10." if lead.score else "From Plug Employ Intelligence."]
+    if lead.industry:
+        lines.append(f"Industry: {lead.industry}")
     if lead.score_reason:
         lines.append(f"Why: {lead.score_reason}")
     if lead.contact_name:
         lines.append(f"Ask for: {lead.contact_name}" + (f", {lead.contact_title}" if lead.contact_title else "")
                      + (f" (named on {lead.website_about_url or lead.website})" if lead.website else ""))
     if lead.rating:
-        lines.append(f"Google: {lead.rating} stars, {lead.review_count} reviews. Industry: {lead.industry}.")
+        lines.append(f"Google: {lead.rating} stars, {lead.review_count} reviews.")
     if lead.last_emailed_at:
         lines.append(f"Last emailed (Gmail): {lead.last_emailed_at.astimezone():%b %-d, %Y}.")
     lines += [f"Note {n.created_at.astimezone():%b %-d}: {n.text}" for n in reversed(lead.notes)]
