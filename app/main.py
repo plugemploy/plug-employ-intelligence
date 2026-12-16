@@ -1542,13 +1542,17 @@ def free_search_rows(db: Session) -> list[dict]:
                       .order_by(Organization.created_at.desc())).all()
     rows = []
     for o in orgs:
-        acct = db.scalars(select(Account).where(Account.org_id == o.id).order_by(Account.id)).first()
+        # A company can have more than one account (e.g. an empty one next to the one they set up):
+        # show the set-up account's search and count every account's leads.
+        mine = db.scalars(select(Account).where(Account.org_id == o.id).order_by(Account.id)).all()
+        acct = next((a for a in mine if a.setup_done_at), mine[0] if mine else None)
         people = db.scalars(select(User).where(User.org_id == o.id)).all()
         rows.append(dict(
             org=o, emails=", ".join(u.email for u in people),
             search=f"{', '.join(acct.industry_list)} in {', '.join(acct.zip_list)}" if acct and acct.setup_done_at else "",
             leads_at=plans.first_leads_at(db, acct.id) if acct else None,
-            leads=db.scalar(select(func.count()).select_from(Lead).where(Lead.account_id == acct.id)) if acct else 0,
+            leads=db.scalar(select(func.count()).select_from(Lead).where(Lead.account_id.in_([a.id for a in mine])))
+            if mine else 0,
             subscribed=o.plan == "active", **activity(people)))
     return rows
 

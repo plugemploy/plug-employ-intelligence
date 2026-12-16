@@ -651,3 +651,25 @@ def test_beta_page_flags_a_second_free_month(org):
         db.get(Organization, org["org"]).plan = "cancelled"
         db.commit()
     assert "Billing: cancelled" in owner.get("/beta").text
+
+
+def test_free_search_table_counts_leads_in_every_account():
+    from app.main import free_search_rows
+    with Session(engine) as db:
+        org = Organization(name="Test: Two Accounts Co", plan="trial", plan_tier="free", signup_offer="free")
+        db.add(org)
+        db.flush()
+        empty = auth.new_account(db, org.id, "Test: Empty first")
+        used = auth.new_account(db, org.id, "Test: Set up second")
+        used.setup_done_at = datetime.now(timezone.utc)
+        used.target_zips, used.industries = "37934", "Florist"
+        db.add_all([Lead(account_id=used.id, business_name=f"Test: Shop {i}") for i in range(3)])
+        db.commit()
+        try:
+            row = next(r for r in free_search_rows(db) if r["org"].id == org.id)
+            assert row["leads"] == 3 and row["search"] == "Florist in 37934"
+        finally:
+            db.execute(delete(Lead).where(Lead.account_id.in_([empty.id, used.id])))
+            db.execute(delete(Account).where(Account.org_id == org.id))
+            db.delete(org)
+            db.commit()
