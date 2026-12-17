@@ -17,7 +17,7 @@ from app.db import check_database, get_session
 import anthropic
 import httpx
 
-from app import auth, billing, catalog, client_import, close_crm, foursquare, dashboard, plans, digest, gmail, local_pages, nightly, outreach, overture, places, results, scoring, search_jobs, signals
+from app import auth, billing, catalog, client_import, close_crm, contacts, foursquare, dashboard, plans, digest, gmail, local_pages, nightly, outreach, overture, phones, places, results, scoring, search_jobs, signals
 from app.auth import ACCOUNT_COOKIE, current_account, current_user, require_admin
 from app import setup as setup_mod
 from app import website as site_check
@@ -309,13 +309,13 @@ def switch_account(account_id: int = Form(...), db: Session = Depends(get_sessio
 @app.get("/leads")
 def leads_list(request: Request, text: str = Query("", alias="q"), status: str = "", zip_code: str = "", industry: str = "", sort: str = "follow_up", new: str = "",
                hide_contacted: str = "", search: int | None = None, added_from: str = "", added_to: str = "",
-               reasons: str = "", export: str = "",
+               reasons: str = "", confirmed: str = "", export: str = "",
                db: Session = Depends(get_session), account=Depends(current_account)):
     if account and account.setup_done_at is None:
         return RedirectResponse("/setup", status_code=303)
     # Remember the filters so coming back from a lead shows the same list.
     from urllib.parse import urlencode
-    filter_keys = ("q", "status", "zip_code", "industry", "sort", "new", "hide_contacted", "added_from", "added_to", "reasons")
+    filter_keys = ("q", "status", "zip_code", "industry", "sort", "new", "hide_contacted", "added_from", "added_to", "reasons", "confirmed")
     chosen = {k: v for k, v in request.query_params.items() if k in filter_keys and v}
     saved = request.cookies.get(LEADS_FILTER_COOKIE, "")
     if "clear" in request.query_params:
@@ -352,6 +352,8 @@ def leads_list(request: Request, text: str = Query("", alias="q"), status: str =
             q = q.where(Lead.created_at >= last_run.started_at)
         if reasons:
             q = q.where(Lead.id.in_(list(reason_counts) or [0]))
+        if confirmed:
+            q = q.where(Lead.phone_confirmed != "")
         if search:  # "Show them" after a Find leads search: only the leads it added
             from_search = db.get(SearchJob, search)
             if from_search is None or from_search.account_id != account.id:
@@ -388,7 +390,7 @@ def leads_list(request: Request, text: str = Query("", alias="q"), status: str =
         Lead.account_id == account.id, Lead.deleted_at.is_not(None))) if account else 0
     resp = render(request, "leads.html", db, account, leads=leads, n_deleted=n_deleted, zips=zips, industries=industries, has_filters=bool(chosen),
                   f_q=text, f_status=status, f_zip=zip_code, f_industry=industry, sort=sort, unscored=unscored, f_new=new, f_hide=hide_contacted, last_run=last_run,
-                  from_search=from_search, f_from=added_from, f_to=added_to, reason_counts=reason_counts, f_reasons=reasons,
+                  from_search=from_search, f_from=added_from, f_to=added_to, reason_counts=reason_counts, f_reasons=reasons, f_confirmed=confirmed,
                   locked=locked, locked_high=sum(1 for l in locked if (l.score or 0) >= 8),
                   locked_contacted=sum(1 for l in locked if l.status != "New"),
                   free_shown=plans.FREE_SHOWN, first_reason=first_reason,
@@ -399,6 +401,8 @@ def leads_list(request: Request, text: str = Query("", alias="q"), status: str =
                   allow=plans.usage(db, account) if account else None,
                   has_claude_key=bool(ANTHROPIC_API_KEY), has_close=(has_close := close_crm.enabled_for(db, account)),
                   close_unsent=db.scalar(select(func.count()).select_from(close_crm.unsent_query(account.id).order_by(None).subquery()))
+                  if has_close else 0,
+                  close_unsent_ok=db.scalar(select(func.count()).select_from(close_crm.unsent_query(account.id, True).order_by(None).subquery()))
                   if has_close else 0,
                   close_sending=close_crm.sending.get(account.id) if account else None,
                   close_finished=close_result(close_crm.finished.pop(account.id)) if account and account.id in close_crm.finished else "",
@@ -425,7 +429,7 @@ def leads_csv(leads: list[Lead]):
     w = csv.writer(buf)
     w.writerow(["Business", "Contact", "Contact title", "Email", "Phone", "Other phone", "Website", "Address", "ZIP", "Industry",
                 "Score", "Why this score", "Status", "Next follow-up", "Last emailed", "Monthly revenue $",
-                "Contract months", "Notes", "Date added"])
+                "Contract months", "Notes", "Date added", "Phone confirmed", "Email on their website"])
     for l in leads:
         notes = " | ".join(n.text for n in sorted(l.notes, key=lambda n: n.created_at))
         w.writerow([csv_cell(v) for v in (
@@ -433,7 +437,8 @@ def leads_csv(leads: list[Lead]):
             l.industry, l.score, l.score_reason, l.status,
             l.next_follow_up.due_date if l.next_follow_up else "",
             l.last_emailed_at.date() if l.last_emailed_at else "", l.mrr, l.contract_months, notes,
-            l.created_at.date() if l.created_at else "")])
+            l.created_at.date() if l.created_at else "", "yes" if l.phone_confirmed else "",
+            "yes" if l.email and l.email_source == "website" else "")])
     return HTMLResponse("\ufeff" + buf.getvalue(), media_type="text/csv",  # BOM so Excel reads accents correctly
                         headers={"Content-Disposition": f'attachment; filename="leads-{date.today()}.csv"'})
 
@@ -524,6 +529,26 @@ def lead_still_open(lead_id: int, back: str = Form(""), db: Session = Depends(ge
     if back == "lead":
         return RedirectResponse(f"/leads/{lead.id}", status_code=303)
     return back_to_leads(f"Thanks. {lead.business_name} is marked still open.")
+
+
+@app.post("/leads/{lead_id}/wrong-number")
+def lead_wrong_number(lead_id: int, number: str = Form(...), db: Session = Depends(get_session), account=Depends(current_account)):
+    """Someone called and it isn't theirs: the number comes off for good, and Other phone (if any) moves up."""
+    lead = get_lead(db, account, lead_id)
+    phones.mark_wrong(lead, number)
+    db.commit()
+    return RedirectResponse(f"/leads/{lead.id}", status_code=303)
+
+
+@app.post("/leads/{lead_id}/bad-email")
+def lead_bad_email(lead_id: int, db: Session = Depends(get_session), account=Depends(current_account)):
+    """An email bounced: it comes off for good (another one from the website is used if there is one)."""
+    lead = get_lead(db, account, lead_id)
+    if lead.email:
+        contacts.remove_email(lead)
+        lead.email_reported_at = datetime.now(timezone.utc)
+        db.commit()
+    return RedirectResponse(f"/leads/{lead.id}", status_code=303)
 
 
 @app.post("/leads/{lead_id}/closed")
@@ -686,13 +711,14 @@ def close_send_selected(lead_ids: list[int] = Form(default=[]), db: Session = De
 
 
 @app.post("/close/send-all")
-def close_send_all(db: Session = Depends(get_session), account=Depends(current_account)):
-    """Every lead that can go to Close (not there yet, still open, has a phone), best scores first."""
+def close_send_all(confirmed: str = Form(""), db: Session = Depends(get_session), account=Depends(current_account)):
+    """Every lead that can go to Close (not there yet, still open, has a phone), best scores first; confirmed=1: only
+    the ones with a confirmed phone."""
     if not close_crm.enabled_for(db, account):
         return back_to_leads("Close isn't connected for this account.")
-    leads = db.scalars(close_crm.unsent_query(account.id)).all()
+    leads = db.scalars(close_crm.unsent_query(account.id, bool(confirmed))).all()
     if not leads:
-        return back_to_leads("Every lead with a phone number is already in Close.")
+        return back_to_leads(f"Every lead with a {'confirmed ' if confirmed else ''}phone number is already in Close.")
     return send_to_close(db, account, leads)
 
 
@@ -766,9 +792,9 @@ def close_disconnect(db: Session = Depends(get_session), account=Depends(current
 
 
 @app.post("/close/settings")
-def close_settings(close_auto_send: str = Form(""), db: Session = Depends(get_session), account=Depends(current_account)):
+def close_settings(close_auto_send: str = Form(""), close_confirmed_only: str = Form(""), db: Session = Depends(get_session), account=Depends(current_account)):
     if account:
-        account.close_auto_send = bool(close_auto_send)
+        account.close_auto_send, account.close_confirmed_only = bool(close_auto_send), bool(close_confirmed_only)
         db.commit()
     return RedirectResponse("/nightly?saved=1", status_code=303)
 
@@ -1463,6 +1489,12 @@ def closed_counts():
             func.count().filter(Lead.closed_reported_at.is_not(None)))
 
 
+def contact_counts():
+    """Confirmed phones, "Wrong number" marks (and how many of those had the Confirmed tag) and "Bad email" marks."""
+    return (func.count().filter(Lead.phone_confirmed != ""), func.count().filter(Lead.phone_reported_at.is_not(None)),
+            func.count().filter(Lead.phone_reported_confirmed.is_(True)), func.count().filter(Lead.email_reported_at.is_not(None)))
+
+
 def repeat_signups(db: Session) -> dict[int, list[str]]:
     """Unpaid companies that look like a second free month: each shares a Close key or a ZIP code with an earlier
     company whose free month has ended. {org id: ["Earlier company: same Close key", ...]} for the owner to look at."""
@@ -1507,7 +1539,7 @@ def beta_rows(db: Session) -> list[dict]:
     week_ago = datetime.now(timezone.utc) - timedelta(days=7)
     found = {a: counts for a, *counts in db.execute(
         select(Lead.account_id, func.count(), func.count().filter(Lead.score >= 8),
-               func.count().filter(Lead.created_at >= week_ago), *closed_counts())
+               func.count().filter(Lead.created_at >= week_ago), *closed_counts(), *contact_counts())
         .where(Lead.account_id.in_([a.id for a in accounts] or [0]), Lead.source != "import")
         .group_by(Lead.account_id)).all()}
     surveys = {}
@@ -1529,8 +1561,9 @@ def beta_rows(db: Session) -> list[dict]:
                          last_login=max(logins) if logins else None,
                          feedback=sum(notes.get(a.id, 0) for a in mine),
                          ends=plans.trial_ends(o), locked=plans.trial_over(o), repeat=repeats.get(o.id, []),
-                         **{key: sum(found.get(a.id, [0] * 6)[i] for a in mine) for i, key in enumerate(
-                             ("leads_found", "leads_high", "leads_week", "maybe_closed", "still_open", "reported_closed"))},
+                         **{key: sum(found.get(a.id, [0] * 10)[i] for a in mine) for i, key in enumerate(
+                             ("leads_found", "leads_high", "leads_week", "maybe_closed", "still_open", "reported_closed",
+                              "confirmed", "wrong_phones", "wrong_confirmed", "bad_emails"))},
                          survey=next((surveys[a.id] for a in mine if a.id in surveys), None),
                          **activity(people), **results.total([per_account[a.id] for a in mine])))
     return rows
@@ -1612,7 +1645,7 @@ def beta_close_key(account_id: int = Form(...), api_key: str = Form(""), db: Ses
 
 
 @app.post("/beta/close-send")
-def beta_close_send(account_id: int = Form(...), db: Session = Depends(get_session), user: User = Depends(current_user)):
+def beta_close_send(account_id: int = Form(...), confirmed: str = Form(""), db: Session = Depends(get_session), user: User = Depends(current_user)):
     """The owner sends every sendable lead of a tester's account to that tester's own Close, in the background."""
     require_owner(db, user)
     target = db.get(Account, account_id)
@@ -1625,9 +1658,9 @@ def beta_close_send(account_id: int = Form(...), db: Session = Depends(get_sessi
     elif target.id in close_crm.sending:
         msg = f"A send to Close is already running for {target.name}."
     else:
-        ids = list(db.scalars(close_crm.unsent_query(target.id).with_only_columns(Lead.id)))
+        ids = list(db.scalars(close_crm.unsent_query(target.id, bool(confirmed)).with_only_columns(Lead.id)))
         if not ids:
-            msg = f"Every lead with a phone number for {target.name} is already in Close."
+            msg = f"Every lead with a {'confirmed ' if confirmed else ''}phone number for {target.name} is already in Close."
         else:
             close_crm.send_in_background(target.id, ids)
             msg = f"Sending {len(ids)} of {target.name}'s leads to their Close. Refresh this page to see how far it got."
@@ -1714,8 +1747,11 @@ def beta_results(request: Request, db: Session = Depends(get_session), user: Use
               ("Interested in a VA", sum(1 for r in free if r["org"].va_interest_at))]
     owner_accounts = select(Account.id).join(Organization, Account.org_id == Organization.id).where(Organization.plan_tier == "owner")
     flagged, still_open, reported = db.execute(select(*closed_counts()).where(Lead.account_id.not_in(owner_accounts))).one()
+    confirmed, wrong, wrong_confirmed, bad_emails = db.execute(
+        select(*contact_counts()).where(Lead.account_id.not_in(owner_accounts))).one()
     return render(request, "beta.html", db, None, rows=rows, totals=results.total(rows) if rows else None, survey=survey,
                   message=message, free=free, funnel=funnel, locking=locking,
+                  contact_marks=dict(confirmed=confirmed, wrong=wrong, wrong_confirmed=wrong_confirmed, bad_emails=bad_emails),
                   maybe_closed=dict(flagged=flagged, still_open=still_open, reported=reported),
                   fsq_notice=foursquare.token_status(), close_sending=close_crm.sending,
                   close_last={k: close_result(v) for k, v in close_crm.finished.items()},
@@ -1734,6 +1770,7 @@ def close_counts(db: Session, account_ids: list[int]) -> dict[int, dict]:
     for aid in account_ids:
         t = totals.get(aid, dict(leads=0, in_close=0))
         t["ready"] = db.scalar(select(func.count()).select_from(close_crm.unsent_query(aid).order_by(None).subquery()))
+        t["ready_ok"] = db.scalar(select(func.count()).select_from(close_crm.unsent_query(aid, True).order_by(None).subquery()))
         out[aid] = t
     return out
 
@@ -1747,7 +1784,8 @@ def beta_results_csv(db: Session = Depends(get_session), user: User = Depends(cu
     w = csv.writer(buf)
     w.writerow(["Company", "People", "Plan", "Signed up", "Setup done", "Last sign-in", "Minutes in app", "Visits",
                 "Last seen", "Agreed to terms", "Leads found", "Leads scored 8+", "Leads found last 7 days", "Flagged may be closed",
-                "Marked still open", "Marked closed", "Leads contacted",
+                "Marked still open", "Marked closed", "Confirmed phones", "Marked wrong number",
+                "Wrong numbers that were confirmed", "Marked bad email", "Leads contacted",
                 "Appointments set", "Appointments shown", "Sold", "Monthly recurring revenue $", "Contract value $",
                 "Ad Management Fees $", "Sales found only with Plug Employ", "Feedback notes", "Would pay",
                 "Recommend (0-10)", "Hours saved per week", "Quote", "OK to quote"])
@@ -1756,7 +1794,8 @@ def beta_results_csv(db: Session = Depends(get_session), user: User = Depends(cu
                     r["last_login"].date() if r["last_login"] else "", round(r["active_seconds"] / 60), r["visits"],
                     r["last_seen"].date() if r["last_seen"] else "",
                     r["agreed"].date() if r["agreed"] else "", r["leads_found"], r["leads_high"], r["leads_week"],
-                    r["maybe_closed"], r["still_open"], r["reported_closed"], r["contacted"], r["appts_set"],
+                    r["maybe_closed"], r["still_open"], r["reported_closed"], r["confirmed"], r["wrong_phones"],
+                    r["wrong_confirmed"], r["bad_emails"], r["contacted"], r["appts_set"],
                     r["appts_shown"], r["sold"], round(r["mrr"]), round(r["contract_value"]), round(r["ad_fees"]),
                     r["found_only"], r["feedback"]] + survey_cells(r["survey"]))
     # Free search sign-ups (from the /try link) below the testers, in their own section.

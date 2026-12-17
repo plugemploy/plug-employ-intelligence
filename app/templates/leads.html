@@ -55,6 +55,7 @@
       <input type="date" name="added_from" value="{{ f_from }}" class="border rounded px-1 py-0.5" aria-label="Added from"> to
       <input type="date" name="added_to" value="{{ f_to }}" class="border rounded px-1 py-0.5" aria-label="Added to"></label>
     <label class="flex items-center gap-1"><input type="checkbox" name="reasons" value="1" {% if f_reasons %}checked{% endif %}> 🔔 Has a reason to reach out</label>
+    <label class="flex items-center gap-1" title="The map listing and the business's website or Foursquare list the same number"><input type="checkbox" name="confirmed" value="1" {% if f_confirmed %}checked{% endif %}> ✓ Confirmed phone</label>
     <label class="flex items-center gap-1"><input type="checkbox" name="hide_contacted" value="1" {% if f_hide %}checked{% endif %}> Hide already emailed</label>
     {% if f_new %}<input type="hidden" name="new" value="1">{% endif %}
     <button class="rounded bg-slate-800 text-white px-3 py-1">Apply</button>
@@ -138,6 +139,10 @@
   {% if close_unsent %}<form method="post" action="/close/send-all"
         onsubmit='if (!confirm({{ ("Send all " ~ close_unsent ~ " leads that have a phone number to Close? Leads already in Close are skipped.")|tojson }})) return false; this.querySelector("button").disabled = true; this.querySelector("button").textContent = "Starting…"'>
     <button class="rounded border border-emerald-700 text-emerald-800 px-3 py-1 text-sm hover:bg-emerald-50">📞 Send all {{ close_unsent }} to Close</button></form>{% endif %}
+  {% if close_unsent_ok %}<form method="post" action="/close/send-all"
+        onsubmit='if (!confirm({{ ("Send the " ~ close_unsent_ok ~ " leads with a confirmed phone number to Close? Leads already in Close are skipped.")|tojson }})) return false; this.querySelector("button").disabled = true; this.querySelector("button").textContent = "Starting…"'>
+    <input type="hidden" name="confirmed" value="1">
+    <button class="rounded border border-emerald-700 text-emerald-800 px-3 py-1 text-sm hover:bg-emerald-50">✓ Send only the {{ close_unsent_ok }} confirmed</button></form>{% endif %}
   <form method="post" action="/close/sync" onsubmit="this.querySelector('button').disabled=true; this.querySelector('button').textContent='Syncing…'">
     <button class="rounded border px-3 py-1 text-sm hover:bg-slate-50">↻ Sync from Close</button></form>
   <span class="text-xs text-slate-500">Your VA calls from Close; statuses come back here each night.</span>
@@ -170,6 +175,7 @@
           {% if l.contact_name %}<span class="block text-xs text-slate-500">👤 {{ l.contact_name }}{% if l.contact_title %}, {{ l.contact_title }}{% endif %}</span>{% endif %}
           {% if reason_counts.get(l.id) %}<span class="mt-1 inline-block rounded-full bg-red-600 text-white px-2 py-0.5 text-xs font-semibold" title="Open the lead to see why">🔔 Reason to reach out{% if reason_counts[l.id] > 1 %} ({{ reason_counts[l.id] }}){% endif %}</span>
           <span class="block text-xs text-red-800 mt-0.5">{{ first_reason[l.id] }}</span>{% endif %}
+          {% if l.phone_confirmed %}<span class="ml-1 inline-block rounded-full bg-emerald-100 text-emerald-900 px-2 py-0.5 text-xs whitespace-nowrap" title="Two separate sources list this number: the map listing and {{ 'their website' if l.phone_confirmed == 'website' else 'Foursquare' }}">✓ Confirmed phone</span>{% endif %}
           {% if l.closed_reason %}{% include "_maybe_closed.html" %}{% endif %}
           {% if l.bad_website %}<span class="mt-1 inline-block rounded-full bg-slate-100 text-slate-700 px-2 py-0.5 text-xs" title="Its old web address now shows {{ l.bad_website_why|replace('it showed ', '') }}. The business may have a new website; worth a quick check.">Old website removed</span>{% endif %}
           {% if l.last_emailed_at %}<span class="ml-1 inline-block rounded-full bg-purple-100 text-purple-800 px-2 py-0.5 text-xs" title="Latest email to/from {{ l.emailed_domain }}">Emailed · {{ l.last_emailed_at.astimezone().strftime("%b %-d") }}</span>{% endif %}</td>

@@ -184,9 +184,30 @@ def index_for(zip_code: str) -> Index | None:
     return Index(places) if places is not None else None
 
 
+def _same_name(a: str, b: str) -> bool:
+    a, b = _name_key(a), _name_key(b)
+    return bool(a and b) and (a in b or b in a)
+
+
+def independent(lead: Lead) -> bool:
+    """Does the lead's phone come from somewhere other than Foursquare? Overture's listings include Foursquare's own,
+    and those can't confirm themselves. Leads saved before we kept the source don't count."""
+    return lead.phone_source == "website" or (
+        not lead.phone_source and bool(lead.listing_source) and "foursquare" not in lead.listing_source.lower())
+
+
 def other_phone(lead: Lead, match: dict | None) -> None:
-    """Foursquare's number as Other phone when it differs from the lead's and there isn't one yet."""
-    if match and match["phone"] and not lead.other_phone and match["phone"] != phones.key(lead.phone):
+    """Foursquare's number as Other phone when it differs from the lead's and there isn't one yet; when it's the same,
+    it confirms the lead's."""
+    if not match or not match["phone"] or match["phone"] in phones.wrong(lead):
+        return
+    if match["phone"] == phones.key(lead.phone):
+        if not lead.phone_confirmed and independent(lead) and _same_name(lead.business_name, match["name"]):
+            lead.phone_confirmed = "foursquare"
+    elif match["phone"] == phones.key(lead.other_phone):
+        if lead.other_phone_source == "website" and not lead.phone_confirmed and not lead.close_lead_id:
+            phones.use_other(lead, "foursquare")
+    elif not lead.other_phone:
         if not lead.phone:
             lead.phone, lead.phone_source = phones.stored(match["phone"]), "foursquare"
         else:

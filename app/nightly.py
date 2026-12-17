@@ -12,7 +12,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from app import billing, close_crm, closed, digest, gmail, local_pages, new_in_area, overture, places, plans, scoring, signals, website
+from app import billing, close_crm, closed, contacts, digest, gmail, local_pages, new_in_area, overture, places, plans, scoring, signals, website
 from app.config import ANTHROPIC_API_KEY
 from app.db import engine
 from app.models import Account, ApiUsage, Lead, NightlyRun, NightlySettings
@@ -73,12 +73,14 @@ def run_for_account(account_id: int, max_searches: int | None = None) -> Nightly
             website.check_unchecked(db, account_id, limit=1000)
             if ANTHROPIC_API_KEY:
                 scoring.score_unscored(db, account_id, limit=1000)
+            contacts.check_emails(db, account_id)  # before Close: emails whose domain can't receive mail come off
             if close_crm.enabled_for(db, account):
                 try:
                     client = close_crm.client_for(db, account)
                     close_crm.sync_back(db, account_id, client)
                     if account.close_auto_send:
-                        close_crm.send_leads(db, db.scalars(close_crm.unsent_query(account_id)).all(), client)  # every lead with a phone
+                        unsent = close_crm.unsent_query(account_id, account.close_confirmed_only)
+                        close_crm.send_leads(db, db.scalars(unsent).all(), client)  # every lead with a (confirmed) phone
                 except Exception:  # a Close hiccup shouldn't stop the lead search
                     log.exception("Close sync failed")
                     db.rollback()

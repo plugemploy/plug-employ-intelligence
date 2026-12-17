@@ -13,7 +13,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import closed, gmail, overture, pipeline, places, plans, scoring, signals
+from app import closed, contacts, gmail, overture, pipeline, places, plans, scoring, signals
 from app.config import ANTHROPIC_API_KEY
 from app.db import engine
 from app.models import Account, SearchJob
@@ -96,6 +96,7 @@ def run(job_id: int) -> None:
             pipeline.run(db, job.account_id, reasons=free)  # each lead read, scored (and checked for news) in one go
             if ANTHROPIC_API_KEY:
                 scoring.score_unscored(db, job.account_id)  # anything Claude couldn't answer the first time
+            contacts.check_emails(db, job.account_id)  # emails whose domain can't receive mail come off
             if db.get(Account, job.account_id).gmail_token_enc:
                 job.step = "checking Gmail"
                 db.commit()

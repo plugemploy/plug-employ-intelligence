@@ -50,6 +50,13 @@
   </div>
   {% endif %}
 </section>
+{% if contact_marks.confirmed or contact_marks.wrong or contact_marks.bad_emails %}
+<section class="mb-6 rounded-xl bg-white shadow p-4 text-sm">
+  <h2 class="font-semibold mb-1">📵 Contact details (everyone but you)</h2>
+  <p><b>{{ "{:,}".format(contact_marks.confirmed) }}</b> lead{{ "s have" if contact_marks.confirmed != 1 else " has" }} a ✓ confirmed phone. Customers marked
+    <b>{{ contact_marks.wrong }}</b> wrong number{{ "s" if contact_marks.wrong != 1 }} ({{ contact_marks.wrong_confirmed }} of them had the confirmed tag) and <b>{{ contact_marks.bad_emails }}</b> bad email{{ "s" if contact_marks.bad_emails != 1 }}.</p>
+</section>
+{% endif %}
 {% if maybe_closed.flagged or maybe_closed.reported %}
 <section class="mb-6 rounded-xl bg-white shadow p-4 text-sm">
   <h2 class="font-semibold mb-1">⚠️ "May be closed" check (everyone but you)</h2>
@@ -118,6 +125,10 @@
           onsubmit='return confirm({{ ("Send " ~ cc.ready ~ " of " ~ a.name ~ "'s leads to their Close?")|tojson }})'>
           <input type="hidden" name="account_id" value="{{ a.id }}">
           <button class="rounded bg-emerald-700 text-white px-2 py-1">📞 Send all {{ cc.ready }} to Close{% if r.accounts|length > 1 %} ({{ a.name }}){% endif %}</button></form>
+        {% if cc.ready_ok %}<form method="post" action="/beta/close-send" class="text-xs mt-1"
+          onsubmit='return confirm({{ ("Send the " ~ cc.ready_ok ~ " of " ~ a.name ~ "'s leads with a confirmed phone to their Close?")|tojson }})'>
+          <input type="hidden" name="account_id" value="{{ a.id }}"><input type="hidden" name="confirmed" value="1">
+          <button class="rounded border border-emerald-700 text-emerald-800 px-2 py-1">✓ Send only the {{ cc.ready_ok }} confirmed</button></form>{% endif %}
         {% elif not cc.leads %}<span class="block text-xs text-amber-700">No leads in this account to send</span>
         {% else %}<span class="block text-xs text-slate-500">Nothing left to send (the rest have no phone, are won/lost or may be closed)</span>{% endif %}{% endif %}
         {% else %}<details class="text-xs mt-1"><summary class="cursor-pointer text-blue-700">📞 Add Close key{% if r.accounts|length > 1 %} ({{ a.name }}){% endif %}</summary>
@@ -150,7 +161,9 @@
       <td class="p-3 whitespace-nowrap"><b>{{ "{:,}".format(r.leads_found) }}</b>
         <span class="block text-xs text-slate-500">{{ r.leads_high }} scored 8+{% if r.leads_week %} · {{ r.leads_week }} this week{% endif %}</span>
         {% if r.maybe_closed or r.reported_closed %}<span class="block text-xs text-slate-500">⚠️ {{ r.maybe_closed }} may be closed
-          · {{ r.still_open }} still open · {{ r.reported_closed }} closed</span>{% endif %}</td>
+          · {{ r.still_open }} still open · {{ r.reported_closed }} closed</span>{% endif %}
+        {% if r.confirmed or r.wrong_phones or r.bad_emails %}<span class="block text-xs text-slate-500">✓ {{ "{:,}".format(r.confirmed) }} confirmed phones
+          · {{ r.wrong_phones }} wrong numbers · {{ r.bad_emails }} bad emails</span>{% endif %}</td>
       <td class="p-3">{{ r.contacted }}</td><td class="p-3">{{ r.appts_set }}</td><td class="p-3">{{ r.appts_shown }}</td>
       <td class="p-3 font-semibold text-green-700">{{ r.sold }}</td>
       <td class="p-3">${{ "{:,.0f}".format(r.mrr) }}</td><td class="p-3">${{ "{:,.0f}".format(r.contract_value) }}</td>

@@ -96,6 +96,7 @@ def test_owner_is_warned_before_the_key_expires(monkeypatch):
 
 def test_owner_test_button_reports_the_error(monkeypatch):
     monkeypatch.setattr(foursquare, "configured", lambda: True)
+    monkeypatch.setattr(foursquare, "FOURSQUARE_TOKEN", _token(datetime.now(timezone.utc) + timedelta(days=20)))  # not .env's
     def boom(z):
         raise RuntimeError("HTTP GET error reading 's3://bucket/x' (HTTP 403 Forbidden)")
     monkeypatch.setattr(foursquare, "_read", boom)

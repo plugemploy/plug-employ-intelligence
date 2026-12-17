@@ -174,6 +174,12 @@ def check_account(db: Session, account_id: int, limit: int = CHECKS_PER_RUN, onl
         except Exception:
             log.exception("Foursquare check failed")
             db.rollback()
+        from app import contacts
+        try:
+            contacts.check_account(db, account_id)  # older leads' websites read for emails and phones; dead emails off
+        except Exception:
+            log.exception("Contact details check failed")
+            db.rollback()
     leads = due(db, account_id, limit, only_double_checks)
     if not leads:
         return stats

@@ -89,3 +89,11 @@ def _no_foursquare_reads(monkeypatch):
     from app import foursquare
     monkeypatch.setattr(foursquare, "fetch_zip", lambda zip_code: None)
     monkeypatch.setattr(foursquare, "warm", lambda zips: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_contact_lookups(monkeypatch):
+    """Email domains are never looked up, and older leads' websites never read again, unless a test supplies a fake."""
+    from app import contacts
+    monkeypatch.setattr(contacts, "takes_mail", lambda domain: None)
+    monkeypatch.setattr(contacts, "_read", lambda url: ("error", "", ""))

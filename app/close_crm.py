@@ -169,6 +169,8 @@ def note_text(lead: Lead) -> str:
         lines.append(f"Industry: {lead.industry}")
     if lead.score_reason:
         lines.append(f"Why: {lead.score_reason}")
+    if lead.phone_confirmed:
+        lines.append(f"Phone confirmed: also listed on {'their website' if lead.phone_confirmed == 'website' else 'Foursquare'}.")
     if lead.contact_name:
         lines.append(f"Ask for: {lead.contact_name}" + (f", {lead.contact_title}" if lead.contact_title else "")
                      + (f" (named on {lead.website_about_url or lead.website})" if lead.website else ""))
@@ -231,11 +233,13 @@ def spawn(fn, *args):
     threading.Thread(target=fn, args=args, daemon=True).start()
 
 
-def unsent_query(account_id: int):
-    """Every lead this account could send to Close (see sendable), best scores first."""
-    return select(Lead).where(Lead.account_id == account_id, Lead.deleted_at.is_(None), Lead.close_lead_id == "",
+def unsent_query(account_id: int, confirmed: bool = False):
+    """Every lead this account could send to Close (see sendable), best scores first. confirmed: only the ones with a
+    confirmed phone."""
+    q = select(Lead).where(Lead.account_id == account_id, Lead.deleted_at.is_(None), Lead.close_lead_id == "",
                               Lead.status.not_in(OUTCOMES), Lead.phone != "", Lead.closed_reason == "").order_by(
         Lead.score.desc().nulls_last(), Lead.review_count.desc().nulls_last(), Lead.id)
+    return q.where(Lead.phone_confirmed != "") if confirmed else q
 
 
 def send_in_background(account_id: int, lead_ids: list[int]) -> None:

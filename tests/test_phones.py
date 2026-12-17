@@ -6,7 +6,7 @@ from app import close_crm, phones, website
 
 
 def lead(phone="+18655550100", text="", **kw):
-    return SimpleNamespace(phone=phone, other_phone="", phone_source="", status="New", close_lead_id="", source="",
+    return SimpleNamespace(phone=phone, other_phone="", phone_source="", other_phone_source="", phone_confirmed="", bad_phones="", status="New", close_lead_id="", source="",
                            website_text=text, **kw)
 
 

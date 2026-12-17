@@ -214,4 +214,13 @@ Full plan and decisions: docs/PLAN.md. How to run: README.md.
 - Send to Close from /beta (2026-12-07): owner button "📞 Send all N to Close" under a Close-connected account
   (POST /beta/close-send) sends its sendable leads to that account's OWN Close key in the background (needs a plan
   with Close); /beta shows progress and the last result. A 401 from Close usually means their Close trial/plan ended.
+- Confirmed contacts (2026-12-17, Dylan Land's setter: a third of 56 leads had a bad phone or email). app/contacts.py: the
+  email on the business's own website (own domain or free mailbox only; Contact page read when no email is listed) beats
+  the listing's; emails whose domain can't take mail come off (Cloudflare DNS lookup of the domain only; bad_emails).
+  app/phones.py: Lead.phone_confirmed "website"/"foursquare" = two independent sources list the number; Foursquare never
+  confirms a listing it supplied (listing_source, ~12% in 37934; blank on leads from before this). ✓ tag, leads filter,
+  "Send only the N confirmed" (leads page, /beta), nightly "Only send confirmed" (accounts.close_confirmed_only), CSV.
+  Lead page "Wrong number" / "Bad email": off for good (bad_phones/bad_emails), counts on /beta + CSV incl. how many wrong
+  ones had the tag. Older leads: migration uses saved text, then contacts.check_account re-reads 300 sites a day per
+  account. Imported clients and Sold leads keep their email. Leads already in Close aren't updated there.
 - Next: attorney review of /privacy + /terms, Google verification (Gmail), territory lock, Google verification, per-account Close status mapping.

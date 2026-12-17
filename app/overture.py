@@ -145,7 +145,7 @@ def _read_area(release: str, zip_code: str) -> list[dict]:
         SELECT id, names.primary, taxonomy.primary, basic_category, confidence, operating_status,
                phones, websites, emails, CASE WHEN brand.wikidata IS NOT NULL THEN brand.names.primary END,
                addresses[1].freeform, left(addresses[1].postcode, 5) AS zip, addresses[1].locality,
-               bbox.ymin, bbox.xmin
+               bbox.ymin, bbox.xmin, [s.dataset for s in sources]
         FROM read_parquet('{path}')
         WHERE bbox.xmin BETWEEN ? AND ? AND bbox.ymin BETWEEN ? AND ?
           AND (zip = ? OR (confidence >= ? AND coalesce(operating_status, 'open') NOT IN ({closed})
@@ -155,7 +155,8 @@ def _read_area(release: str, zip_code: str) -> list[dict]:
                      NEARBY_ROWS]).fetchall()
     return [dict(id=r[0], name=r[1] or "", category=r[2], basic_category=r[3], confidence=r[4] or 0,
                  operating_status=r[5], phones=r[6] or [], websites=r[7] or [], emails=r[8] or [],
-                 brand=r[9] or "", address=r[10] or "", postcode=r[11] or "", city=r[12] or "", lat=r[13], lon=r[14])
+                 brand=r[9] or "", address=r[10] or "", postcode=r[11] or "", city=r[12] or "", lat=r[13], lon=r[14],
+                 sources=[d for d in dict.fromkeys(r[15] or []) if d and not d.startswith("Overture")])
             for r in rows]
 
 
@@ -253,7 +254,9 @@ def _consider(db: Session, account_id: int, p: dict, zip_code: str, industry: st
         lead = Lead(account_id=account_id, overture_id=p["id"], business_name=p["name"][:300],
                     address=p["address"][:300], zip_code=zip_code, phone=phone[:40], website=website[:300],
                     email=(p["emails"][0] if p["emails"] else "")[:300], brand=p["brand"][:200],
-                    source_confidence=p["confidence"], industry=industry, status="New", nearby=nearby)
+                    source_confidence=p["confidence"], industry=industry, status="New", nearby=nearby,
+                    listing_source=", ".join(p.get("sources", []))[:100], other_phone="", phone_source="",
+                    other_phone_source="", phone_confirmed="", bad_phones="")
         if fsq:
             foursquare.other_phone(lead, match)
             lead.fsq_checked_at = datetime.now(timezone.utc)

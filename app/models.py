@@ -63,6 +63,7 @@ class Account(Base):
     digest_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     setup_done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # finished the setup wizard
     close_auto_send: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # nightly: every lead with a phone
+    close_confirmed_only: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # ...only confirmed phones
     # Top up thin ZIPs with the closest businesses just outside them (tagged Nearby). Off: searches stay inside the
     # chosen ZIPs (territory sellers). A Free search always tops up, to show a full list.
     include_nearby: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
@@ -94,8 +95,20 @@ class Lead(Base):
     bad_website_why: Mapped[str] = mapped_column(String(150), default="", server_default="")
     other_phone: Mapped[str] = mapped_column(String(40), default="", server_default="")
     phone_source: Mapped[str] = mapped_column(String(20), default="", server_default="")  # "website"/"foursquare" when not the map's
-    other_phone_source: Mapped[str] = mapped_column(String(20), default="", server_default="")  # "website" or "foursquare"
+    other_phone_source: Mapped[str] = mapped_column(String(20), default="", server_default="")  # "website", "foursquare" or "map"
     fsq_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # last compared with Foursquare
+    # A second, independent source lists the same phone: "website" or "foursquare" (app/phones.py), else "".
+    phone_confirmed: Mapped[str] = mapped_column(String(20), default="", server_default="", index=True)
+    listing_source: Mapped[str] = mapped_column(String(100), default="", server_default="")  # who gave Overture the listing
+    bad_phones: Mapped[str] = mapped_column(Text, default="", server_default="")  # marked "Wrong number", comma-separated
+    phone_reported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    phone_reported_confirmed: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # it had the tag
+    # Emails (app/contacts.py): where it's from ("website", or "" for the map listing), and ones taken off.
+    email_source: Mapped[str] = mapped_column(String(20), default="", server_default="")
+    email_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # last checked its domain takes mail
+    bad_emails: Mapped[str] = mapped_column(Text, default="", server_default="")  # comma-separated
+    email_reported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # marked "Bad email"
+    contacts_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # website read for email + phone
     website: Mapped[str] = mapped_column(String(300), default="")
     industry: Mapped[str] = mapped_column(String(100), default="")
     status: Mapped[str] = mapped_column(String(30), default="New")

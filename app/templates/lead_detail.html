@@ -30,12 +30,21 @@
   <p class="text-slate-600 text-sm">{{ lead.industry }} · {{ lead.address }} {{ lead.zip_code }}
     {% if lead.rating %} · ★ {{ lead.rating }} ({{ lead.review_count }} reviews){% endif %}
     {% if lead.phone %} · {{ lead.phone }}{% if lead.phone_source == "website" %} <span class="text-xs text-slate-500">(from their website)</span>{% elif lead.phone_source == "foursquare" %} <span class="text-xs text-slate-500">(from Foursquare)</span>{% elif lead.other_phone %} <span class="text-xs text-slate-500">(map listing)</span>{% endif %}{% endif %}
-    {% if lead.other_phone %} · Other phone: {{ lead.other_phone }} <span class="text-xs text-slate-500">({{ "from Foursquare" if lead.other_phone_source == "foursquare" else "from their website" }})</span>{% endif %}
+    {% if lead.phone_confirmed %}{% with l = lead %}<span class="ml-1 inline-block rounded-full bg-emerald-100 text-emerald-900 px-2 py-0.5 text-xs whitespace-nowrap" title="Two separate sources list this number: the map listing and {{ 'their website' if l.phone_confirmed == 'website' else 'Foursquare' }}">✓ Confirmed phone</span>{% endwith %}{% endif %}
+    {% if lead.other_phone %} · Other phone: {{ lead.other_phone }} <span class="text-xs text-slate-500">({{ {"foursquare": "from Foursquare", "map": "map listing"}.get(lead.other_phone_source, "from their website") }})</span>{% endif %}
     {% if lead.website %} · <a href="{{ lead.website }}" target="_blank" rel="noopener" class="text-blue-700 hover:underline">website</a>{% endif %}
     {% if lead.bad_website %} · <span class="text-xs text-slate-500">Old website removed ({{ lead.bad_website_why }}): {{ lead.bad_website }}</span>{% endif %}
-    {% if lead.email %} · <a href="mailto:{{ lead.email }}" class="text-blue-700 hover:underline">{{ lead.email }}</a>{% endif %}
+    {% if lead.email %} · <a href="mailto:{{ lead.email }}" class="text-blue-700 hover:underline">{{ lead.email }}</a>{% if lead.email_source == "website" %} <span class="text-xs text-slate-500">(on their website)</span>{% elif lead.source != "import" %} <span class="text-xs text-slate-500">(map listing, not confirmed)</span>{% endif %}{% endif %}
     {% if lead.source == "import" %} · <span class="text-xs rounded bg-slate-100 px-1.5 py-0.5">imported client</span>{% endif %}
     {% if lead.nearby %} · <span class="text-xs rounded bg-purple-50 text-purple-800 px-1.5 py-0.5">Nearby · {{ lead.nearby }}</span>{% endif %}</p>
+  {% if not lead.deleted_at and (lead.phone or lead.other_phone or lead.email) %}<div class="mt-2 flex flex-wrap gap-2">
+    {% for n in [lead.phone, lead.other_phone] if n %}<form method="post" action="/leads/{{ lead.id }}/wrong-number" onsubmit='return confirm({{ ("Take " ~ n ~ " off this lead as a wrong number?")|tojson }})'>
+      <input type="hidden" name="number" value="{{ n }}"><button class="rounded border border-slate-300 text-slate-700 px-2 py-0.5 text-xs hover:bg-slate-50">📵 Wrong number{% if lead.phone and lead.other_phone %}: {{ n }}{% endif %}</button></form>{% endfor %}
+    {% if lead.email %}<form method="post" action="/leads/{{ lead.id }}/bad-email" onsubmit='return confirm({{ ("Take " ~ lead.email ~ " off this lead as a bad email?")|tojson }})'>
+      <button class="rounded border border-slate-300 text-slate-700 px-2 py-0.5 text-xs hover:bg-slate-50">✉️ Bad email</button></form>{% endif %}
+  </div>{% endif %}
+  {% if lead.bad_phones %}<p class="mt-1 text-xs text-slate-500">Wrong number, removed: {{ lead.bad_phones|replace(",", ", ") }}</p>{% endif %}
+  {% if lead.bad_emails %}<p class="mt-1 text-xs text-slate-500">Email removed (bad, or can't receive mail): {{ lead.bad_emails|replace(",", ", ") }}</p>{% endif %}
 </div>
 {% if reasons %}
 <section class="mb-6 rounded-xl bg-amber-50 border border-amber-200 p-4">

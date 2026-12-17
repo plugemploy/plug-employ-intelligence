@@ -8,14 +8,14 @@ import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from html.parser import HTMLParser
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from urllib.robotparser import RobotFileParser
 
 import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import closed, limits, phones
+from app import closed, contacts, limits, phones
 from app.models import Lead
 
 USER_AGENT = "PlugEmployIntelligence/0.1 (local business lead research)"
@@ -42,6 +42,8 @@ class _TextOnly(HTMLParser):
                 digits = phones.key(href[4:])
                 if digits:
                     self.parts.append(f" {phones.TEL_MARK}{digits[:3]}-{digits[3:6]}-{digits[6:]}] ")
+            elif href.lower().startswith("mailto:") and "@" in unquote(href):
+                self.parts.append(f" {contacts.EMAIL_MARK}{unquote(href[7:].split('?')[0]).strip()}] ")
         if tag in ("script", "style", "noscript", "svg"):
             self._skip += 1
 
@@ -63,12 +65,38 @@ def looks_garbled(text: str) -> bool:
 
 
 def html_to_text(html: str) -> str:
+    return _full_text(html)[:MAX_TEXT]
+
+
+def _full_text(html: str) -> str:
     if looks_garbled(html):
         return ""
     p = _TextOnly()
     p.feed(html.replace("\x00", ""))
     text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", " ".join(p.parts))
-    return re.sub(r"\s+", " ", text).strip()[:MAX_TEXT]
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def with_contacts(client: httpx.Client, text: str, pages: list[str], page_url: str) -> str:
+    """The kept text plus any email or phone number further down the pages (footers are often past MAX_TEXT). When no
+    email is listed, the site's own Contact page is read too, if it's linked and allowed."""
+    full = " ".join(_full_text(p) for p in pages)
+    if not contacts.on_site(full):
+        link = find_about_link(pages[0], page_url, ("contact",))
+        if link and robots_allows(link, client):
+            try:
+                c = client.get(link)
+                if c.status_code == 200 and "html" in c.headers.get("content-type", ""):
+                    full += " " + _full_text(c.text[:MAX_BYTES])
+            except httpx.HTTPError:
+                pass
+    kept_emails, kept_phones = contacts.on_site(text), phones.on_site(text)
+    more = [f"{contacts.EMAIL_MARK}{e}]" for e in contacts.on_site(full) if e not in kept_emails][:5]
+    more += [f"[also listed: {n[:3]}-{n[3:6]}-{n[6:]}]" for n in phones.on_site(full) if n not in kept_phones][:8]
+    if not more:
+        return text
+    extra = " " + " ".join(more)
+    return text[: MAX_TEXT - len(extra)] + extra
 
 
 def find_about_link(html: str, page_url: str, words: tuple[str, ...] = ABOUT_WORDS) -> str:
@@ -189,15 +217,16 @@ def fetch_site(url: str) -> tuple[str, str, str]:
             return dead, "", ""
         if not text:
             return "error", "", ""  # unreadable page
-        about = find_about_link(html, str(r.url))
+        about, pages = find_about_link(html, str(r.url)), [html]
         if about and robots_allows(about, client):
             try:
                 a = client.get(about)
                 if a.status_code == 200 and "html" in a.headers.get("content-type", ""):
-                    return "ok", (text[: MAX_TEXT // 2] + "\n[About page] " + html_to_text(a.text[:MAX_BYTES]))[:MAX_TEXT], about
+                    pages.append(a.text[:MAX_BYTES])
+                    text = (text[: MAX_TEXT // 2] + "\n[About page] " + html_to_text(pages[1]))[:MAX_TEXT]
             except httpx.HTTPError:
                 pass
-        return "ok", text, ""
+        return "ok", with_contacts(client, text, pages, str(r.url)), about if len(pages) > 1 else ""
 
 
 @limits.website
@@ -255,19 +284,23 @@ def read_site(url: str) -> tuple[str, str, str, str, str]:
         if not text:
             return "error", "", "", "", ""  # unreadable page
 
+        pages = [html]
+
         def extra(link: str, label: str) -> str:
             if not link or not robots_allows(link, client):
                 return ""
             try:
                 page = client.get(link)
                 if page.status_code == 200 and "html" in page.headers.get("content-type", ""):
+                    pages.append(page.text[:MAX_BYTES])
                     return (text[: MAX_TEXT // 2] + f"\n[{label}] " + html_to_text(page.text[:MAX_BYTES]))[:MAX_TEXT]
             except httpx.HTTPError:
                 pass
             return ""
         about, news = find_about_link(html, str(r.url)), find_about_link(html, str(r.url), NEWS_WORDS)
         about_text, news_text = extra(about, "About page"), extra(news, "News/Events page")
-        return "ok", about_text or text, about if about_text else "", news_text or text, news if news_text else ""
+        full = with_contacts(client, about_text or text, pages, str(r.url))
+        return "ok", full, about if about_text else "", news_text or text, news if news_text else ""
 
 
 @limits.website
@@ -316,7 +349,7 @@ def check_unchecked(db: Session, account_id: int, limit: int = 100) -> dict:
             lead.website_checked_at = datetime.now(timezone.utc)
             if status == "ok":
                 lead.score = None  # re-score with the website facts
-                phones.from_site(lead)
+                contacts.from_site(lead)
             closed.saw_site(lead, status)
             db.commit()
             stats["dead" if status.startswith("dead") else status] += 1
