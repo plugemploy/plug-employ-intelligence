@@ -96,7 +96,11 @@ def run(job_id: int) -> None:
             job.step = "reading websites and scoring"
             db.commit()
             free = plans.plan_for(db, db.get(Account, job.account_id)) is plans.PLANS["free"]
-            pipeline.run(db, job.account_id, reasons=free)  # each lead read, scored (and checked for news) in one go
+            def progress(done, total):
+                if done == total or done % 5 == 0:
+                    job.step = f"reading websites and scoring ({done} of {total})"
+                    db.commit()
+            pipeline.run(db, job.account_id, reasons=free, progress=progress)  # each lead read, scored (and checked for news) in one go
             if ANTHROPIC_API_KEY:
                 scoring.score_unscored(db, job.account_id)  # anything Claude couldn't answer the first time
             contacts.check_emails(db, job.account_id)  # emails whose domain can't receive mail come off

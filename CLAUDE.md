@@ -229,4 +229,6 @@ Full plan and decisions: docs/PLAN.md. How to run: README.md.
   unpaid company opens /billing ("We found your payment").
   A stopped search's plan-limit message ("You've found your 1,000 free leads") is hidden once the account can search
   again (plans.current_error: Find leads, top bar via search_jobs.for_bar, nightly line on Leads).
+  pipeline.run reads/scores newest leads first (a search's own leads before an older unscored backlog) and the
+  search bar shows "reading websites and scoring (N of M)".
 - Next: attorney review of /privacy + /terms, Google verification (Gmail), territory lock, Google verification, per-account Close status mapping.

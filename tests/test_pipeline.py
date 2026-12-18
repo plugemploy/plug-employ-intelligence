@@ -43,6 +43,14 @@ def test_reads_scores_and_finds_reasons_in_one_pass(monkeypatch):
         db.commit()
         asked.clear()
         assert pipeline.run(db, a.id)["scored"] == 1 and asked == []
+        # newest first (a search's own leads before an older backlog), with a running count
+        db.add_all([Lead(account_id=a.id, business_name=f"Test Bakery 1{i}", website=f"bake1{i}.test") for i in range(3)])
+        db.commit()
+        visits.clear()
+        counts = []
+        monkeypatch.setattr(pipeline, "PARALLEL", 1)
+        pipeline.run(db, a.id, limit=2, progress=lambda done, total: counts.append((done, total)))
+        assert visits == ["bake12.test", "bake11.test"] and counts == [(1, 2), (2, 2)]
         db.execute(delete(ApiUsage).where(ApiUsage.account_id == a.id))
         db.delete(a)
         db.commit()

@@ -45,12 +45,14 @@ def _work(copy, system: str, reasons: bool, today: date) -> dict:
     return out
 
 
-def run(db: Session, account_id: int, reasons: bool = False, limit: int = 1000) -> dict:
-    """Read, score (and with reasons=True check for reasons to reach out) this account's new leads."""
+def run(db: Session, account_id: int, reasons: bool = False, limit: int = 1000, progress=None) -> dict:
+    """Read, score (and with reasons=True check for reasons to reach out) this account's new leads.
+    Newest first, so a search's own leads are ready before any older unscored ones (e.g. from a paused month).
+    progress(done, total) is called as each lead finishes."""
     stats = {"read": 0, "scored": 0, "reasons": 0, "failed": 0}
     leads = db.scalars(select(Lead).where(
         Lead.account_id == account_id, Lead.deleted_at.is_(None),
-        or_(Lead.website_checked_at.is_(None), Lead.score.is_(None))).order_by(Lead.id).limit(limit)).all()
+        or_(Lead.website_checked_at.is_(None), Lead.score.is_(None))).order_by(Lead.id.desc()).limit(limit)).all()
     if not leads:
         return stats
     system = (scoring.build_system(db.get(Account, account_id), scoring.past_results(db, account_id))
@@ -73,9 +75,11 @@ def run(db: Session, account_id: int, reasons: bool = False, limit: int = 1000) 
                 start_next()
         except BudgetExceeded:
             queue = iter(())
+        done = 0
         while working:
             future = next(as_completed(working))
             lead = working.pop(future)
+            done += 1
             try:
                 out = future.result()
                 if "site" in out:
@@ -101,6 +105,11 @@ def run(db: Session, account_id: int, reasons: bool = False, limit: int = 1000) 
             except Exception:  # one odd website or answer must never stop the rest
                 db.rollback()
                 stats["failed"] += 1
+            if progress:
+                try:
+                    progress(done, len(leads))
+                except Exception:
+                    db.rollback()
             try:
                 start_next()
             except BudgetExceeded:
