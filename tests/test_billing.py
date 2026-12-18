@@ -18,7 +18,7 @@ from app.search_jobs import reasons_after_free_search as real_reasons_after_free
 
 class FakeStripe:
     def __init__(self):
-        self.created, self.status = [], "trialing"
+        self.created, self.status, self.finished = [], "trialing", []
         outer = self
 
         class Prices:
@@ -42,6 +42,10 @@ class FakeStripe:
                 return stripe.StripeObject.construct_from(dict(
                     client_reference_id=outer.checkout["client_reference_id"], customer="cus_1",
                     subscription="sub_1", metadata=outer.checkout["metadata"]), "sk_test")
+
+            def list(self, params):  # finished checkouts (catch_missed)
+                outer.listed = params
+                return stripe.StripeObject.construct_from(dict(has_more=False, data=outer.finished), "sk_test")
 
         class Subs:
             def retrieve(self, sid):
@@ -294,6 +298,52 @@ def test_cancelled_subscription_pauses_searches(org):
         o = db.get(Organization, org["org"])
         assert billing.sync(db, o) == "canceled" and o.plan == "cancelled"
         assert plans.monthly_limit(db, db.get(Account, org["acct"])) == 0.0
+
+
+def test_paid_but_never_came_back_is_found(org):
+    """Randy Stager (Dec 18): paid at Stripe, never reached /billing/return, so his free month ran out and
+    searches paused. The Billing page and the 15-minute sync now find that payment."""
+    with Session(engine) as db:
+        o = db.get(Organization, org["org"])
+        o.plan_tier, o.plan = "beta", "trial"
+        o.created_at = datetime.now(timezone.utc) - timedelta(days=31)
+        db.commit()
+        a = db.get(Account, org["acct"])
+        assert plans.usage(db, a)["searches_left"] == 0 and plans.trial_over(o)
+    paid = dict(id="cs_9", client_reference_id=str(org["org"]), customer="cus_9", subscription="sub_1",
+                metadata={"org_id": str(org["org"]), "tier": "pro"})
+    org["fake"].finished = [stripe.StripeObject.construct_from(
+        dict(id="cs_8", client_reference_id="999999999", customer="cus_x", subscription="sub_x", metadata={}), "sk_test"),
+        stripe.StripeObject.construct_from(paid, "sk_test")]
+    org["fake"].status = "active"
+    assert "We found your payment" in client(org["user"]).get("/billing").text
+    assert org["fake"].listed["status"] == "complete"
+    with Session(engine) as db:
+        o = db.get(Organization, org["org"])
+        assert (o.plan_tier, o.plan, o.stripe_subscription_id, o.stripe_customer_id) == ("pro", "active", "sub_1", "cus_9")
+        a = db.get(Account, org["acct"])
+        assert not plans.trial_over(o) and plans.usage(db, a)["searches_left"] > 0
+        assert not plans.locked_ids(db, a)
+        assert billing.catch_missed(db) == []  # already linked: left alone
+
+
+def test_missed_checkout_found_by_sync_but_not_if_cancelled(org):
+    with Session(engine) as db:
+        o = db.get(Organization, org["org"])
+        o.plan_tier, o.plan = "beta", "trial"
+        db.commit()
+    org["fake"].finished = [stripe.StripeObject.construct_from(dict(
+        id="cs_9", client_reference_id=str(org["org"]), customer="cus_9", subscription="sub_1",
+        metadata={"tier": "pro"}), "sk_test")]
+    org["fake"].status = "canceled"
+    with Session(engine) as db:
+        billing.sync_all(db)
+        assert db.get(Organization, org["org"]).plan_tier == "beta"
+    org["fake"].status = "past_due"
+    with Session(engine) as db:
+        billing.sync_all(db)
+        o = db.get(Organization, org["org"])
+        assert (o.plan_tier, o.plan) == ("pro", "active")
 
 
 def missing(what):

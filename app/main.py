@@ -1232,6 +1232,12 @@ def back_to_billing(msg: str):
 @app.get("/billing")
 def billing_page(request: Request, msg: str = "", db: Session = Depends(get_session), user: User = Depends(require_admin)):
     org = db.get(Organization, user.org_id)
+    if billing.configured() and org.plan != "active" and org.plan_tier != "owner":
+        try:  # paid but never came back from Stripe: pick that payment up now
+            if org.id in billing.catch_missed(db) and not msg:
+                msg = f"We found your payment. You're subscribed to the {plans.PLANS[org.plan_tier]['label']} plan. Thank you!"
+        except Exception:
+            db.rollback()
     offers = [(t, plans.PLANS[t]) for t in billing.SELLABLE]
     return render(request, "billing.html", db, None, offers=offers, seats=billing.seats(db, org),
                   ready=billing.configured(), message=msg, current=plans.PLANS.get(org.plan_tier, {}),

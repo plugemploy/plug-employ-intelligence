@@ -223,4 +223,8 @@ Full plan and decisions: docs/PLAN.md. How to run: README.md.
   Lead page "Wrong number" / "Bad email": off for good (bad_phones/bad_emails), counts on /beta + CSV incl. how many wrong
   ones had the tag. Older leads: migration uses saved text, then contacts.check_account re-reads 300 sites a day per
   account. Imported clients and Sold leads keep their email. Leads already in Close aren't updated there.
+- Missed payments (2026-12-18, Randy Stager paid but searches stayed paused): billing.catch_missed lists finished
+  Stripe Checkouts from the last 45 days and moves any company not yet linked to an active subscription to the plan
+  it paid for (the customer closed the tab before /billing/return). Runs in sync_all (every 15 min) and when an
+  unpaid company opens /billing ("We found your payment").
 - Next: attorney review of /privacy + /terms, Google verification (Gmail), territory lock, Google verification, per-account Close status mapping.

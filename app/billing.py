@@ -2,9 +2,11 @@
 this app only stores Stripe's ids and the subscription status.
 
 Flow: Billing page -> Stripe Checkout -> back to /billing/return (status saved) -> daily status sync.
+A customer who pays but never comes back to /billing/return (closed the tab) is found by catch_missed.
 """
 
 import logging
+import time
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -98,14 +100,52 @@ def finish_checkout(db: Session, org: Organization, session_id: str) -> str:
     session = sc.v1.checkout.sessions.retrieve(session_id)
     if session.client_reference_id != str(org.id):
         raise ValueError("That checkout belongs to a different account.")
-    sub = sc.v1.subscriptions.retrieve(session.subscription)
+    _apply_session(org, session, sc.v1.subscriptions.retrieve(session.subscription))
+    db.commit()
+    return PLANS[org.plan_tier]["label"]
+
+
+def _apply_session(org: Organization, session, sub) -> None:
+    """Link a finished checkout's subscription to the company and move it to the plan it paid for."""
     org.stripe_customer_id, org.stripe_subscription_id = session.customer, sub.id
     meta = session.metadata.to_dict() if session.metadata else {}  # a StripeObject, not a dict
     if meta.get("tier") in PLANS:
         org.plan_tier = meta["tier"]
     apply_status(org, sub.status)
-    db.commit()
-    return PLANS[org.plan_tier]["label"]
+
+
+MISSED_DAYS = 45  # how far back catch_missed looks at finished checkouts
+
+
+def catch_missed(db: Session) -> list[int]:
+    """Companies that paid at Stripe Checkout but never came back to /billing/return (closed the tab, lost
+    connection): their plan never changed, so their free month ran out and searches paused though they paid.
+    Looks at finished checkouts from the last MISSED_DAYS days; a company not already linked to an active
+    subscription is moved to the plan it paid for. Returns the org ids fixed."""
+    sc, fixed, after = client(), [], None
+    while True:
+        params = {"status": "complete", "limit": 100, "created": {"gte": int(time.time()) - MISSED_DAYS * 86400}}
+        if after:
+            params["starting_after"] = after
+        page = sc.v1.checkout.sessions.list(params=params)
+        for session in page.data:
+            ref = session.client_reference_id or ""
+            org = db.get(Organization, int(ref)) if ref.isdigit() else None
+            if org is None or not session.subscription or org.plan_tier == "owner":
+                continue
+            if org.plan == "active" and org.stripe_subscription_id:
+                continue  # already paying on a linked subscription (maybe a newer one)
+            sub = sc.v1.subscriptions.retrieve(session.subscription)
+            if sub.status not in ACTIVE_STATUSES:
+                continue  # that subscription was cancelled since: nothing to claim
+            _apply_session(org, session, sub)
+            db.commit()
+            fixed.append(org.id)
+            log.warning("Org %s paid (subscription %s) but never came back from checkout; plan now %s",
+                        org.id, sub.id, org.plan_tier)
+        if not getattr(page, "has_more", False) or not page.data:
+            return fixed
+        after = page.data[-1].id
 
 
 def sync(db: Session, org: Organization) -> str:
@@ -130,6 +170,11 @@ def sync(db: Session, org: Organization) -> str:
 
 
 def sync_all(db: Session) -> None:
+    try:
+        catch_missed(db)
+    except Exception:
+        log.exception("Stripe missed-checkout check failed")
+        db.rollback()
     for org in db.scalars(select(Organization).where(Organization.stripe_subscription_id != "")).all():
         try:
             sync(db, org)
