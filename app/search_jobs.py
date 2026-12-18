@@ -62,6 +62,9 @@ def for_bar(db: Session, account_id: int) -> SearchJob | None:
     job = latest(db, account_id)
     if job is None or job.seen:
         return None
+    if job.status == "error":  # a plan-limit stop that no longer applies (they subscribed) isn't shown
+        if plans.current_error(job.error, plans.usage(db, db.get(Account, account_id))) is None:
+            return None
     if job.status == "running" or (job.finished_at and job.finished_at > datetime.now(timezone.utc) - SHOW_DONE_FOR):
         return job
     return None

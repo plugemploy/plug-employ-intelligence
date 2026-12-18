@@ -227,4 +227,6 @@ Full plan and decisions: docs/PLAN.md. How to run: README.md.
   Stripe Checkouts from the last 45 days and moves any company not yet linked to an active subscription to the plan
   it paid for (the customer closed the tab before /billing/return). Runs in sync_all (every 15 min) and when an
   unpaid company opens /billing ("We found your payment").
+  A stopped search's plan-limit message ("You've found your 1,000 free leads") is hidden once the account can search
+  again (plans.current_error: Find leads, top bar via search_jobs.for_bar, nightly line on Leads).
 - Next: attorney review of /privacy + /terms, Google verification (Gmail), territory lock, Google verification, per-account Close status mapping.

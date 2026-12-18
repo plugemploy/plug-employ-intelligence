@@ -390,6 +390,7 @@ def leads_list(request: Request, text: str = Query("", alias="q"), status: str =
         Lead.account_id == account.id, Lead.deleted_at.is_not(None))) if account else 0
     resp = render(request, "leads.html", db, account, leads=leads, n_deleted=n_deleted, zips=zips, industries=industries, has_filters=bool(chosen),
                   f_q=text, f_status=status, f_zip=zip_code, f_industry=industry, sort=sort, unscored=unscored, f_new=new, f_hide=hide_contacted, last_run=last_run,
+                  last_run_error=plans.current_error(last_run.error, plans.usage(db, account)) if last_run else None,
                   from_search=from_search, f_from=added_from, f_to=added_to, reason_counts=reason_counts, f_reasons=reasons, f_confirmed=confirmed,
                   locked=locked, locked_high=sum(1 for l in locked if (l.score or 0) >= 8),
                   locked_contacted=sum(1 for l in locked if l.status != "New"),
@@ -864,9 +865,11 @@ def pick_search(db, account) -> tuple[list[str], list[str]]:
 def search_form(request: Request, db: Session = Depends(get_session), account=Depends(current_account)):
     job = search_jobs.latest(db, account.id) if account else None
     done = job if job and job.status != "running" else None
+    ctx = search_ctx(db, account)
     return render(request, "search.html", db, account, results=done.result_list if done else None, last_job=done,
-                  error=done.error if done else None, running=job if job and job.status == "running" else None,
-                  message=request.query_params.get("msg", ""), **search_ctx(db, account))
+                  error=plans.current_error(done.error, ctx["allow"]) if done else None,
+                  running=job if job and job.status == "running" else None,
+                  message=request.query_params.get("msg", ""), **ctx)
 
 
 def back_to_search(msg: str):

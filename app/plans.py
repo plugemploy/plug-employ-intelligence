@@ -209,6 +209,19 @@ def usage(db: Session, account: Account) -> dict:
             "plan": plan, "trial_over": trial_over(org), "trial_ends": trial_ends(org) if org else None}
 
 
+# Starts of the plan-limit messages places.check_search / check_budget raise (kept on a stopped search or nightly run).
+LIMIT_MESSAGES = ("You've found your", "Your free trial has ended", "This month's search", "You've used your free search")
+
+
+def current_error(error: str | None, allow: dict | None) -> str | None:
+    """A saved search error, unless it's a plan-limit message that no longer applies (e.g. "You've found your
+    1,000 free leads" from the Beta, after subscribing): then None, so it doesn't sit beside "640 searches left"."""
+    if not error or not allow or not error.startswith(LIMIT_MESSAGES):
+        return error
+    can_search = not allow["trial_over"] and (allow["searches_left"] is None or allow["searches_left"] > 0)
+    return None if can_search else error
+
+
 def nightly_quota(db: Session, account: Account, per_night: int, today: date | None = None) -> int:
     """Spread what's left evenly over the rest of the month, never more than the nightly setting."""
     today = today or date.today()

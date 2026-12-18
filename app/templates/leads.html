@@ -100,7 +100,7 @@
 <div class="mb-4 rounded bg-green-50 border border-green-200 p-3 text-sm text-green-900 flex flex-wrap gap-2 justify-between">
   <span>🌙 Last nightly search ({{ last_run.started_at.astimezone().strftime("%b %-d, %-I:%M %p") }}):
     found <b>{{ last_run.added }}</b> new leads, <b>{{ last_run.high_scores }}</b> scored 8+.
-    {% if last_run.error %}<span class="text-red-700">Stopped early: {{ last_run.error }}</span>{% endif %}</span>
+    {% if last_run_error %}<span class="text-red-700">Stopped early: {{ last_run_error }}</span>{% endif %}</span>
   {% if f_new %}<a href="/leads?sort=score" class="text-blue-700 hover:underline">Show all leads</a>
   {% else %}<a href="/leads?new=1&sort=score" class="text-blue-700 hover:underline">Show only these →</a>{% endif %}
 </div>

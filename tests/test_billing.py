@@ -346,6 +346,37 @@ def test_missed_checkout_found_by_sync_but_not_if_cancelled(org):
         assert (o.plan_tier, o.plan) == ("pro", "active")
 
 
+def test_old_lead_cap_message_goes_once_subscribed(org):
+    """Randy Stager (Dec 18): after subscribing, Find leads still showed the Beta's "You've found your 1,000 free
+    leads" from his last stopped search, beside "640 searches left"."""
+    from app.models import NightlyRun, SearchJob
+    cap_msg = "You've found your 1,000 free leads. Subscribe on the Billing page to keep finding new ones."
+    with Session(engine) as db:
+        o = db.get(Organization, org["org"])
+        o.plan_tier, o.plan = "beta", "trial"
+        db.add(SearchJob(account_id=org["acct"], status="error", error=cap_msg + " Search stopped.",
+                         finished_at=datetime.now(timezone.utc)))
+        db.add(NightlyRun(account_id=org["acct"], error=cap_msg, finished_at=datetime.now(timezone.utc)))
+        db.commit()
+    c = client(org["user"])
+    with Session(engine) as db:  # still on the Beta at its cap: the message stays
+        db.add_all(Lead(account_id=org["acct"], business_name=f"Test: L{i}") for i in range(1000))
+        db.commit()
+    assert "free leads. Subscribe" in c.get("/search").text
+    with Session(engine) as db:
+        o = db.get(Organization, org["org"])
+        o.plan_tier, o.plan = "pro", "active"
+        db.commit()
+    page = c.get("/search").text
+    assert "free leads. Subscribe" not in page and "640" in page
+    assert "Stopped early" not in c.get("/leads").text
+    with Session(engine) as db:  # other errors still show
+        db.add(SearchJob(account_id=org["acct"], status="error", error="Something went wrong: boom",
+                         finished_at=datetime.now(timezone.utc)))
+        db.commit()
+    assert "Something went wrong: boom" in c.get("/search").text
+
+
 def missing(what):
     import stripe
     return stripe.InvalidRequestError(f"No such {what}", param="id", code="resource_missing")
