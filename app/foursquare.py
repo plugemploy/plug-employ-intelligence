@@ -30,7 +30,7 @@ log = logging.getLogger(__name__)
 
 CATALOG = "https://catalog.h3-hub.foursquare.com/iceberg"
 CACHE_SECONDS = 12 * 3600
-CACHE_ZIPS = 30
+CACHE_ZIPS = 10
 RECHECK_DAYS = 30  # existing leads are compared again about monthly (Foursquare releases monthly)
 REASON = "Foursquare lists it as closed"
 
@@ -82,14 +82,15 @@ def _connect():
 def _read(zip_code: str) -> list[dict]:
     from app import overture
     west, east, south, north = overture.zip_box(zip_code)
-    con = _connect()
-    try:
-        rows = con.execute("""
-            SELECT name, tel, website, date_refreshed, date_closed FROM fsq.datasets.places_os
-            WHERE country = 'US' AND longitude BETWEEN ? AND ? AND latitude BETWEEN ? AND ? AND postcode = ?""",
-            [west, east, south, north, zip_code]).fetchall()
-    finally:
-        con.close()
+    with overture.no_reads():  # never at the same moment as an Overture read: together they can fill the server's memory
+        con = _connect()
+        try:
+            rows = con.execute("""
+                SELECT name, tel, website, date_refreshed, date_closed FROM fsq.datasets.places_os
+                WHERE country = 'US' AND longitude BETWEEN ? AND ? AND latitude BETWEEN ? AND ? AND postcode = ?""",
+                [west, east, south, north, zip_code]).fetchall()
+        finally:
+            con.close()
     return [dict(name=r[0] or "", phone=phones.key(r[1] or ""), website=r[2] or "", closed=r[4] is not None) for r in rows]
 
 
@@ -120,10 +121,17 @@ def fetch_zip(zip_code: str) -> list[dict] | None:
             last_error.update(text=" ".join(str(exc).split())[:600], at=time.time())
             return None
         last_error.update(text="", at=0.0)
-        if len(_cache) >= CACHE_ZIPS:
-            _cache.clear()
+        _cache.pop(zip_code, None)
+        while len(_cache) >= CACHE_ZIPS:
+            _cache.pop(next(iter(_cache)))  # the oldest makes room
         _cache[zip_code] = (time.time(), places)
         return places
+
+
+def forget() -> None:
+    """Let go of the saved places (after the nightly run)."""
+    with _lock:
+        _cache.clear()
 
 
 def test_read(zip_code: str = "75032") -> str:

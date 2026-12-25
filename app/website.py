@@ -20,6 +20,7 @@ from app.models import Lead
 
 USER_AGENT = "PlugEmployIntelligence/0.1 (local business lead research)"
 MAX_BYTES = 500_000
+MAX_DOWNLOAD = 2_000_000  # bytes downloaded per page at most (MAX_BYTES characters fit even in 4-byte alphabets)
 MAX_TEXT = 6000  # characters kept per site (homepage + About page); keeps Claude costs tiny
 
 
@@ -85,7 +86,7 @@ def with_contacts(client: httpx.Client, text: str, pages: list[str], page_url: s
         link = find_about_link(pages[0], page_url, ("contact",))
         if link and robots_allows(link, client):
             try:
-                c = client.get(link)
+                c = get(client, link)
                 if c.status_code == 200 and "html" in c.headers.get("content-type", ""):
                     full += " " + _full_text(c.text[:MAX_BYTES])
             except httpx.HTTPError:
@@ -170,11 +171,26 @@ def down_status(error: Exception | None) -> str:
     return ""
 
 
+def get(client: httpx.Client, url: str) -> httpx.Response:
+    """client.get that stops downloading at MAX_DOWNLOAD and keeps what it has, so one huge page (or a video or PDF
+    behind a business's link) can't fill the server's memory."""
+    body = bytearray()
+    with client.stream("GET", url) as r:
+        for chunk in r.iter_bytes():
+            body += chunk
+            if len(body) >= MAX_DOWNLOAD:
+                del body[MAX_DOWNLOAD:]
+                break
+    headers = [(k, v) for k, v in r.headers.multi_items()
+               if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")]  # already unpacked
+    return httpx.Response(r.status_code, headers=headers, content=bytes(body), request=r.request)
+
+
 def robots_allows(url: str, client: httpx.Client) -> bool:
     parts = urlsplit(url)
     robots_url = f"{parts.scheme}://{parts.netloc}/robots.txt"
     try:
-        r = client.get(robots_url)
+        r = get(client, robots_url)
     except httpx.HTTPError:
         return True  # no robots.txt reachable: the standard treats that as allowed
     if r.status_code in (401, 403):
@@ -205,7 +221,7 @@ def fetch_site(url: str) -> tuple[str, str, str]:
         if not robots_allows(url, client):
             return "blocked", "", ""
         try:
-            r = client.get(url)
+            r = get(client, url)
             r.raise_for_status()
         except httpx.HTTPError as exc:
             return dead_status(exc) or down_status(exc) or "error", "", ""
@@ -220,7 +236,7 @@ def fetch_site(url: str) -> tuple[str, str, str]:
         about, pages = find_about_link(html, str(r.url)), [html]
         if about and robots_allows(about, client):
             try:
-                a = client.get(about)
+                a = get(client, about)
                 if a.status_code == 200 and "html" in a.headers.get("content-type", ""):
                     pages.append(a.text[:MAX_BYTES])
                     text = (text[: MAX_TEXT // 2] + "\n[About page] " + html_to_text(pages[1]))[:MAX_TEXT]
@@ -240,7 +256,7 @@ def fetch_news(url: str) -> tuple[str, str]:
         if not robots_allows(url, client):
             return "", ""
         try:
-            r = client.get(url)
+            r = get(client, url)
             r.raise_for_status()
         except httpx.HTTPError:
             return "", ""
@@ -251,7 +267,7 @@ def fetch_news(url: str) -> tuple[str, str]:
         news = find_about_link(html, str(r.url), NEWS_WORDS)
         if text and news and robots_allows(news, client):
             try:
-                n = client.get(news)
+                n = get(client, news)
                 if n.status_code == 200 and "html" in n.headers.get("content-type", ""):
                     return (text[: MAX_TEXT // 2] + "\n[News/Events page] " + html_to_text(n.text[:MAX_BYTES]))[:MAX_TEXT], news
             except httpx.HTTPError:
@@ -271,7 +287,7 @@ def read_site(url: str) -> tuple[str, str, str, str, str]:
         if not robots_allows(url, client):
             return "blocked", "", "", "", ""
         try:
-            r = client.get(url)
+            r = get(client, url)
             r.raise_for_status()
         except httpx.HTTPError as exc:
             return dead_status(exc) or down_status(exc) or "error", "", "", "", ""
@@ -290,7 +306,7 @@ def read_site(url: str) -> tuple[str, str, str, str, str]:
             if not link or not robots_allows(link, client):
                 return ""
             try:
-                page = client.get(link)
+                page = get(client, link)
                 if page.status_code == 200 and "html" in page.headers.get("content-type", ""):
                     pages.append(page.text[:MAX_BYTES])
                     return (text[: MAX_TEXT // 2] + f"\n[{label}] " + html_to_text(page.text[:MAX_BYTES]))[:MAX_TEXT]
@@ -314,7 +330,7 @@ def site_status(url: str) -> str:
         if not robots_allows(url, client):
             return "blocked"
         try:
-            r = client.get(url)
+            r = get(client, url)
             r.raise_for_status()
         except httpx.HTTPError as exc:
             return dead_status(exc) or down_status(exc) or "error"

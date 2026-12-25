@@ -4,7 +4,10 @@ The scheduler checks every 15 minutes. If an account's run time has passed today
 run yet (for example, the Mac was asleep at 2 a.m.), it runs then.
 """
 
+import ctypes
+import gc
 import logging
+import sys
 import threading
 from datetime import datetime, timedelta
 
@@ -12,10 +15,10 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from app import billing, close_crm, closed, contacts, digest, gmail, local_pages, new_in_area, overture, places, plans, scoring, signals, website
+from app import billing, close_crm, closed, contacts, digest, foursquare, gmail, local_pages, new_in_area, overture, places, plans, scoring, signals, website
 from app.config import ANTHROPIC_API_KEY
 from app.db import engine
-from app.models import Account, ApiUsage, Lead, NightlyRun, NightlySettings
+from app.models import Account, ApiUsage, Lead, NightlyRun, NightlySettings, Organization
 
 log = logging.getLogger("nightly")
 _locks: dict[int, threading.Lock] = {}  # one batch at a time per account; different accounts run side by side
@@ -54,7 +57,12 @@ def run_for_account(account_id: int, max_searches: int | None = None) -> Nightly
         db.commit()
         try:
             account = db.get(Account, account_id)
-            if max_searches is None:  # nightly: spread the plan's allowance over the month
+            # Free month over: nothing new is searched, read or scored (their leads are locked). The checks on the
+            # leads they have still run.
+            ended = plans.trial_over(db.get(Organization, account.org_id) if account.org_id else None)
+            if ended:
+                limit = 0
+            elif max_searches is None:  # nightly: spread the plan's allowance over the month
                 limit = plans.nightly_quota(db, account, s.searches_per_night)
             else:  # starter search: as many as asked, within what's left
                 left = plans.usage(db, account)["searches_left"]
@@ -70,9 +78,10 @@ def run_for_account(account_id: int, max_searches: int | None = None) -> Nightly
                 log.warning("Account %s: %s", account_id, exc)
             except Exception:  # a Gmail hiccup shouldn't stop the lead search
                 log.exception("Gmail check failed")
-            website.check_unchecked(db, account_id, limit=1000)
-            if ANTHROPIC_API_KEY:
-                scoring.score_unscored(db, account_id, limit=1000)
+            if not ended:
+                website.check_unchecked(db, account_id, limit=1000)
+                if ANTHROPIC_API_KEY:
+                    scoring.score_unscored(db, account_id, limit=1000)
             contacts.check_emails(db, account_id)  # before Close: emails whose domain can't receive mail come off
             if close_crm.enabled_for(db, account):
                 try:
@@ -85,7 +94,7 @@ def run_for_account(account_id: int, max_searches: int | None = None) -> Nightly
                     log.exception("Close sync failed")
                     db.rollback()
             try:
-                if max_searches is None:  # nightly only; a starter search shouldn't wait on this
+                if max_searches is None and not ended:  # nightly only; a starter search shouldn't wait on this
                     local_pages.check_account(db, account_id)  # ribbon cuttings, new chamber members (weekly)
                     new_in_area.check_account(db, account)  # businesses new in Overture's latest release (monthly)
                     website.check_unchecked(db, account_id, limit=1000)  # leads those pages added
@@ -127,6 +136,20 @@ def due_accounts(db: Session, now: datetime) -> list[int]:
 NIGHTLY_LOCK_ID = 734221  # any fixed number; shared by every copy of the app
 
 
+def free_memory() -> None:
+    """After the nightly run: let go of the map data it read for every account and hand the memory back to the
+    server, so each night starts from the same level instead of a little higher (Render, 2 GB, ran out on
+    2026-12-21 and 2026-12-24)."""
+    overture.forget()
+    foursquare.forget()
+    gc.collect()
+    if sys.platform == "linux":  # Linux keeps freed memory for the app unless asked
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except (OSError, AttributeError):  # another kind of Linux: nothing to ask
+            pass
+
+
 def check_and_run():
     """Run due accounts. A database lock stops two copies of the app from both running."""
     with engine.connect() as conn:
@@ -140,6 +163,8 @@ def check_and_run():
             with Session(engine) as db:  # "May be closed" for every account, about once a day
                 with_leads = list(db.scalars(select(Lead.account_id).where(Lead.deleted_at.is_(None)).distinct()))
             closed.check_daily([a for a in with_leads if a not in ids])
+            if ids:
+                free_memory()
             if billing.configured():
                 with Session(engine) as db:
                     try:

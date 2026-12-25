@@ -76,6 +76,28 @@ def test_run_keeps_error(account_id, monkeypatch):
     assert "budget" in run.error
 
 
+def test_ended_free_month_skips_searching_and_scoring(account_id, monkeypatch):
+    from datetime import timezone
+    from app import closed, local_pages, new_in_area, signals, website
+    from app.models import Organization
+    from tests.conftest import on_plan
+    on_plan(account_id, "beta")
+    with Session(engine) as db:
+        acct = db.get(Account, account_id)
+        acct.target_zips, acct.industries = "37934", "Dentist"
+        org = db.get(Organization, acct.org_id)
+        org.plan, org.trial_started_at = "trial", datetime.now(timezone.utc) - timedelta(days=31)
+        db.commit()
+    for module, name in ((overture, "search_and_save"), (website, "check_unchecked"), (scoring, "score_unscored"),
+                         (local_pages, "check_account"), (new_in_area, "check_account"), (signals, "check_account")):
+        monkeypatch.setattr(module, name, lambda *a, **k: pytest.fail("should be skipped"))
+    looked = []
+    monkeypatch.setattr(closed, "check_account", lambda db, aid: looked.append(aid))
+    run = nightly.run_for_account(account_id)
+    assert (run.searches, run.error) == (0, "") and run.finished_at
+    assert looked == [account_id]  # the leads they have are still checked
+
+
 def test_second_copy_skips_while_locked(monkeypatch):
     from sqlalchemy import text
     monkeypatch.setattr(nightly, "due_accounts", lambda db, now: pytest.fail("should not run"))

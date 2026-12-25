@@ -166,11 +166,9 @@ def test_independents_fill_the_limit_before_chains(acct, monkeypatch):
 
 def test_cached_zip_skips_the_line_and_accounts_run_side_by_side(monkeypatch):
     import threading
-    import time
     from app import nightly
     monkeypatch.setattr(overture, "latest_release", lambda: "test-release")
-    overture._zip_cache[("test-release", "37934")] = (time.time(), [{"id": "x", "postcode": "37934"},
-                                                                    {"id": "y", "postcode": "37922"}])
+    overture._remember(("test-release", "37934"), [{"id": "x", "postcode": "37934"}, {"id": "y", "postcode": "37922"}])
     got = []
     with overture._lock:  # someone else's Overture read is running
         t = threading.Thread(target=lambda: got.append(overture.fetch_places("37934")))
@@ -185,7 +183,6 @@ def test_cached_zip_skips_the_line_and_accounts_run_side_by_side(monkeypatch):
 
 
 def test_setup_counts_by_type(monkeypatch):
-    import time
     from fastapi.testclient import TestClient
     from app.main import app
     from tests.conftest import login_as
@@ -208,7 +205,7 @@ def test_setup_counts_by_type(monkeypatch):
     c = TestClient(app)
     login_as(c, aid)
     assert "Counting businesses" in c.get("/setup/estimates?zips=37934").text and warmed == [["37934"]]
-    overture._zip_cache[("test-release", "37934")] = (time.time(), area)
+    overture._remember(("test-release", "37934"), area)
     try:
         counts = overture.estimates(["37934"], ["Roofing", "Dentist", "Florist"])
         assert counts == {"Roofing": (2, 1), "Dentist": (1, 0), "Florist": (0, 0)}  # the unreliable one isn't counted
@@ -226,7 +223,6 @@ def test_setup_counts_by_type(monkeypatch):
 
 
 def test_offer_teaser_counts_whats_waiting(monkeypatch):
-    import time
     from fastapi.testclient import TestClient
     from app.main import app
     from tests.conftest import login_as
@@ -250,7 +246,7 @@ def test_offer_teaser_counts_whats_waiting(monkeypatch):
     c = TestClient(app)
     login_as(c, aid)
     assert 'hx-trigger="load delay:5s"' in c.get("/offer/teaser").text  # area not read yet: checks back
-    overture._zip_cache[("test-release", "37934")] = (time.time(), area)
+    overture._remember(("test-release", "37934"), area)
     try:
         assert overture.waiting(["37934"], "Roofing", ["Dentist"], 3) == (7, 4)
         text = " ".join(c.get("/offer/teaser").text.split())
@@ -277,3 +273,44 @@ def test_nearby_box_on_my_business_and_free_search_always_tops_up(acct):
     with Session(engine) as db:
         assert overture.includes_nearby(db, acct)  # a Free search shows a full list
     assert "Also include businesses just outside" not in c.get("/search").text
+
+
+def test_saved_map_data_stays_small_and_is_dropped_after_the_nightly_run():
+    from app import foursquare, nightly
+    overture.forget()
+    for i in range(overture.CACHE_ZIPS + 2):
+        overture._remember(("test-release", f"{i:05}"), [{"id": str(i), "postcode": f"{i:05}"}])
+    kept = [zip_code for _, zip_code in overture._zip_cache]
+    assert len(kept) == overture.CACHE_ZIPS and kept[0] == "00002"  # only the oldest made room
+    assert overture.CACHE_ZIPS >= overture.ESTIMATE_ZIPS  # else the setup page's counts would never be ready
+    foursquare._cache["37934"] = (0.0, [])
+    nightly.free_memory()
+    assert not overture._zip_cache and not foursquare._cache
+
+
+def test_foursquare_and_overture_never_read_together(monkeypatch):
+    import threading
+    from app import foursquare
+    entered = threading.Event()
+
+    class Con:
+        def execute(self, *a):
+            entered.set()
+            assert not overture._lock.acquire(blocking=False)  # no Overture read can start now
+            return self
+
+        def fetchall(self):
+            return [("Sample Dental", "(865) 555-0100", "", None, None)]
+
+        def close(self):
+            pass
+    monkeypatch.setattr(foursquare, "_connect", lambda: Con())
+    got = []
+    t = threading.Thread(target=lambda: got.extend(foursquare._read("37934")), daemon=True)
+    with overture._lock:  # an Overture read is running
+        t.start()
+        assert not entered.wait(0.3)  # Foursquare waits for it
+    t.join(timeout=5)
+    assert [p["name"] for p in got] == ["Sample Dental"]
+    assert overture._lock.acquire(blocking=False)  # and lets Overture read again afterwards
+    overture._lock.release()

@@ -12,9 +12,12 @@ search fills up with the closest ones, marked Nearby (roofers, plumbers and shop
 
 import csv
 import math
+import pickle
 import re
 import threading
 import time
+import zlib
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -37,7 +40,7 @@ MIN_CONFIDENCE = 0.2  # Overture's 0-1 confidence the place is real; many real s
 FILL_TO = 15  # a search with fewer good matches in the ZIP adds nearby ones up to this many
 NEARBY_MAX_MILES = 10  # nearby reach: 2.5x the ZIP's radius, 3 to 10 miles (small city ZIPs are dense)
 NEARBY_ROWS = 25_000  # most nearby places kept per ZIP read (closest first), to cap memory in big cities
-CACHE_ZIPS = 20  # ZIP reads kept in memory
+CACHE_ZIPS = 10  # ZIP reads kept in memory (compressed); must be at least ESTIMATE_ZIPS
 CLOSED = {"permanently_closed", "temporarily_closed", "closed"}
 SOCIAL = {"facebook.com", "instagram.com", "twitter.com", "x.com", "linkedin.com", "youtube.com", "tiktok.com",
           "yelp.com", "google.com", "linktr.ee"}
@@ -46,7 +49,7 @@ ZIP_FILE = Path(__file__).parent / "data" / "zip_centroids.csv"  # US Census ZCT
 
 _lock = threading.BoundedSemaphore(OVERTURE_PARALLEL)  # Overture reads at once (memory: ~500 MB each)
 _cache_guard = threading.Lock()
-_zip_cache: dict[tuple[str, str], tuple[float, list[dict]]] = {}
+_zip_cache: dict[tuple[str, str], tuple[float, tuple[bytes, bytes]]] = {}  # -> when, (in the ZIP, around it) packed
 _release: dict = {"name": "", "at": 0.0}
 
 
@@ -102,24 +105,66 @@ def _connect():
 def fetch_places(zip_code: str) -> list[dict]:
     """Every Overture place whose address is in this ZIP code. Kept separate so tests can replace it.
     `brand` is set only for chains: a brand with a Wikidata entry (Overture also names brands of single shops)."""
-    return [p for p in fetch_area(zip_code) if p["postcode"] == zip_code]
+    return _unpack(_area(zip_code)[0])
 
 
 def fetch_nearby(zip_code: str) -> list[dict]:
     """Reliable places outside the ZIP within its nearby reach, closest first, each with `miles`."""
     reach, out = nearby_miles(zip_code), []
-    for p in fetch_area(zip_code):
-        if p["postcode"] != zip_code and p["lat"] is not None:
+    for p in _unpack(_area(zip_code)[1]):
+        if p["lat"] is not None:
             miles = miles_from(zip_code, p["lat"], p["lon"])
             if miles <= reach:
                 out.append({**p, "miles": miles})
     return sorted(out, key=lambda p: p["miles"])
 
 
-def fetch_area(zip_code: str) -> list[dict]:
-    """The ZIP's places plus reliable ones around it, read once per release and kept for 12 hours."""
+def _pack(places: list[dict]) -> bytes:
+    """Places as compressed bytes: one ZIP's area takes 16-35 MB as Python objects, a few MB packed."""
+    return zlib.compress(pickle.dumps(places, pickle.HIGHEST_PROTOCOL), 1)
+
+
+def _unpack(packed: bytes) -> list[dict]:
+    return pickle.loads(zlib.decompress(packed)) if packed else []
+
+
+def _remember(key: tuple[str, str], places: list[dict]) -> tuple[bytes, bytes]:
+    """Keep one ZIP's read, packed as (in the ZIP, around it); the oldest read makes room."""
+    packed = (_pack([p for p in places if p["postcode"] == key[1]]), _pack([p for p in places if p["postcode"] != key[1]]))
+    with _cache_guard:
+        _zip_cache.pop(key, None)  # so a fresh read counts as the newest
+        while len(_zip_cache) >= CACHE_ZIPS:
+            _zip_cache.pop(next(iter(_zip_cache)))
+        _zip_cache[key] = (time.time(), packed)
+    return packed
+
+
+def forget() -> None:
+    """Let go of the saved map data (after the nightly run, which reads every account's ZIPs)."""
+    with _cache_guard:
+        _zip_cache.clear()
+        _counts.clear()
+
+
+@contextmanager
+def no_reads():
+    """Wait for running Overture reads to finish and hold new ones back (for a Foursquare read: each needs up to
+    500 MB). Only one caller at a time may use this: foursquare._lock sees to that."""
+    held = 0
+    try:
+        for _ in range(OVERTURE_PARALLEL):
+            _lock.acquire()
+            held += 1
+        yield
+    finally:
+        for _ in range(held):
+            _lock.release()
+
+
+def _area(zip_code: str) -> tuple[bytes, bytes]:
+    """The ZIP's places and the reliable ones around it (packed), read once per release and kept for 12 hours."""
     if zip_box(zip_code) is None:
-        return []
+        return b"", b""
     release = latest_release()
     key = (release, zip_code)
     if (hit := _cached(key)) is not None:  # already read: no waiting in line
@@ -127,12 +172,7 @@ def fetch_area(zip_code: str) -> list[dict]:
     with _lock:
         if (hit := _cached(key)) is not None:  # read by someone else while this one waited
             return hit
-        places = _read_area(release, zip_code)
-        with _cache_guard:
-            if len(_zip_cache) >= CACHE_ZIPS:
-                _zip_cache.clear()
-            _zip_cache[key] = (time.time(), places)
-        return places
+        return _remember(key, _read_area(release, zip_code))
 
 
 def _read_area(release: str, zip_code: str) -> list[dict]:
@@ -141,7 +181,9 @@ def _read_area(release: str, zip_code: str) -> list[dict]:
     lon_scale = math.cos(math.radians(zlat))
     path = f"s3://overturemaps-us-west-2/release/{release}/theme=places/type=place/*.parquet"
     closed = ", ".join(f"'{c}'" for c in CLOSED)
-    rows = _connect().execute(f"""
+    con = _connect()
+    try:
+        rows = con.execute(f"""
         SELECT id, names.primary, taxonomy.primary, basic_category, confidence, operating_status,
                phones, websites, emails, CASE WHEN brand.wikidata IS NOT NULL THEN brand.names.primary END,
                addresses[1].freeform, left(addresses[1].postcode, 5) AS zip, addresses[1].locality,
@@ -153,6 +195,8 @@ def _read_area(release: str, zip_code: str) -> list[dict]:
         ORDER BY zip IS NOT DISTINCT FROM ? DESC, (bbox.ymin - ?) ^ 2 + ((bbox.xmin - ?) * ?) ^ 2
         LIMIT ?""", [west, east, south, north, zip_code, MIN_CONFIDENCE, zip_code, zlat, zlon, lon_scale,
                      NEARBY_ROWS]).fetchall()
+    finally:
+        con.close()
     return [dict(id=r[0], name=r[1] or "", category=r[2], basic_category=r[3], confidence=r[4] or 0,
                  operating_status=r[5], phones=r[6] or [], websites=r[7] or [], emails=r[8] or [],
                  brand=r[9] or "", address=r[10] or "", postcode=r[11] or "", city=r[12] or "", lat=r[13], lon=r[14],
@@ -160,7 +204,7 @@ def _read_area(release: str, zip_code: str) -> list[dict]:
             for r in rows]
 
 
-def _cached(key: tuple[str, str]) -> list[dict] | None:
+def _cached(key: tuple[str, str]) -> tuple[bytes, bytes] | None:
     with _cache_guard:
         hit = _zip_cache.get(key)
     return hit[1] if hit and time.time() - hit[0] < CACHE_SECONDS else None
@@ -291,9 +335,10 @@ def _zip_counts(zip_code: str, types: list[str]) -> dict[str, tuple[set, set]]:
             cats, words = overture_types.matcher(t)
             pat = overture_types.name_pattern(words)
             out[t] = ({p["id"] for p in here if matches(p, cats, pat)}, {p["id"] for p in near if matches(p, cats, pat)})
-        if key not in _counts and len(_counts) >= CACHE_ZIPS:
-            _counts.clear()
-        _counts[key] = out
+        with _cache_guard:
+            while key not in _counts and len(_counts) >= CACHE_ZIPS:
+                _counts.pop(next(iter(_counts)))
+            _counts[key] = out
     return out
 
 
@@ -315,7 +360,7 @@ def warm(zips: list[str]) -> None:
     def run():
         for z in todo:
             try:
-                fetch_area(z)
+                _area(z)
             except Exception:
                 pass  # counts just won't show for this ZIP
             finally:

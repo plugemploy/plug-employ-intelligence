@@ -231,4 +231,9 @@ Full plan and decisions: docs/PLAN.md. How to run: README.md.
   again (plans.current_error: Find leads, top bar via search_jobs.for_bar, nightly line on Leads).
   pipeline.run reads/scores newest leads first (a search's own leads before an older unscored backlog) and the
   search bar shows "reading websites and scoring (N of M)".
+- Memory (2026-12-25, Render ran out of 2 GB during the nightly run on Dec 21 and 24): overture keeps 10 ZIP reads,
+  packed (_pack: 1-2 MB per ZIP instead of 16-35); nightly.free_memory drops the map data after the nightly run and hands memory
+  back (malloc_trim). A Foursquare read waits for Overture reads and holds new ones back (overture.no_reads).
+  website.get stops a page download at 2 MB (use it, not client.get, for business sites). Accounts whose free month
+  ended skip searching, reading, scoring and reasons at night; checks on the leads they have still run.
 - Next: attorney review of /privacy + /terms, Google verification (Gmail), territory lock, Google verification, per-account Close status mapping.

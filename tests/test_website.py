@@ -71,3 +71,28 @@ def test_about_link_same_site_only():
 def test_garbled_page_is_skipped():
     assert website.html_to_text("\x00\x11\ufffd\ufffd" * 50) == ""
     assert website.html_to_text("<p>Fine\x00 text</p>") == "Fine text"
+
+
+def test_huge_pages_stop_downloading():
+    import gzip
+    import httpx
+    sent = []
+
+    def endless():
+        while True:
+            sent.append(1)
+            yield b"x" * 100_000
+
+    def handler(request):
+        if request.url.path == "/huge":
+            return httpx.Response(200, headers={"content-type": "text/html"}, content=endless())
+        if request.url.path == "/moved":
+            return httpx.Response(302, headers={"location": "https://example.com/small"})
+        return httpx.Response(200, headers={"content-type": "text/html; charset=utf-8", "content-encoding": "gzip"},
+                              content=gzip.compress("<p>Café</p>".encode()))
+    with httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True) as c:
+        assert len(website.get(c, "https://example.com/huge").content) == website.MAX_DOWNLOAD
+        assert len(sent) <= website.MAX_DOWNLOAD // 100_000 + 1  # the rest was never downloaded
+        r = website.get(c, "https://example.com/moved")
+        assert (r.text, str(r.url)) == ("<p>Café</p>", "https://example.com/small")
+        r.raise_for_status()

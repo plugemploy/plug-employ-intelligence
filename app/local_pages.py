@@ -62,7 +62,7 @@ def fetch_page(url: str) -> str:
         if not website.robots_allows(url, client):
             return ""
         try:
-            r = client.get(url)
+            r = website.get(client, url)
             r.raise_for_status()
         except httpx.HTTPError:
             return ""
